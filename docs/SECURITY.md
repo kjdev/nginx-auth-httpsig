@@ -39,6 +39,14 @@ The closures that make this safe are not optional hardening — they are the sec
 - **`auth_httpsig_agent_allow` is a mandatory allowlist, not a default-open list.**
   Only exact-match authorities you name are ever fetched.
   There is no wildcard support and no way to allow "anything the client claims" — if you find yourself wanting that, you have reintroduced the SSRF this directive exists to close.
+- **The fetch path comes from the client's `Signature-Agent` URL, so the allow-list constrains the path too.**
+  A `host` entry allows only the well-known path; a `host/prefix` entry allows that prefix and what is below it.
+  Without this, a client could request unbounded distinct paths on an allowed host, each causing an outbound fetch and a cache entry.
+  A URL carrying a query is never fetched, because each query would be a further distinct cache entry.
+  Paths below a `host/prefix` entry are still client-chosen, so `auth_httpsig_agent_path_max_entries` bounds the cache entries they can occupy; combine a wide prefix with `limit_req` as well, because each admitted path costs one outbound fetch.
+  Paths over 1024 bytes, or with control characters, spaces, backslashes, `%2e` / `%2f` or `.` / `..` segments, are not fetched.
+  A directory at a non-well-known path does not name the domain: `$httpsig_agent` stays unset and only `$httpsig_agent_url` is set.
+  A `Signature-Agent` value that was never resolved is only a claim.
 - **The fetch is hardcoded to HTTPS** with certificate verification, and redirects are never followed.
   Any of `directory_not_https` / `directory_redirect` in `$httpsig_error` means the module refused a fetch that would otherwise have been an open proxy.
 - **`proxy_ssl_verify on` and `proxy_ssl_trusted_certificate` are both mandatory on the internal fetch location, and neither one alone is enough.**
@@ -73,7 +81,7 @@ Leave this off unless you have a specific reason (e.g., interop with a directory
 - `$httpsig_verified` / `$httpsig_keyid` / `$httpsig_agent` / `$httpsig_error` are safe to log or forward upstream — none of them contain anything a client didn't already send in cleartext, and none of them are trust decisions by themselves (see "fail-open by design" above).
 - The raw `Signature` header value (the cryptographic signature bytes) is never written to the error log, regardless of log level.
   `keyid` and the `Signature-Agent` URL are logged where relevant, since both are already public information the signer sent.
-- `$httpsig_directory_host` / `$httpsig_directory_hostname` exist only to route the internal key-directory fetch subrequest; they carry client-influenced input (the claimed `Signature-Agent` host, already checked against `auth_httpsig_agent_allow` by the time these are used) and are meant for `Host` / `proxy_pass` / `proxy_ssl_name` inside that internal location — not for a client-facing response header.
+- `$httpsig_directory_host` / `$httpsig_directory_path` / `$httpsig_directory_hostname` exist only to route the internal key-directory fetch subrequest; they carry client-influenced input (the claimed `Signature-Agent` host, already checked against `auth_httpsig_agent_allow` by the time these are used) and are meant for `Host` / `proxy_pass` / `proxy_ssl_name` inside that internal location — not for a client-facing response header.
 
 ## Replay
 

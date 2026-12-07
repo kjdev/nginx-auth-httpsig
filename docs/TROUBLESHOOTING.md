@@ -66,6 +66,8 @@ access_log /var/log/nginx/httpsig_observe.log httpsig_observe;
   Check whether the client is actually sending `Signature-Input` and whether its `tag` matches your `auth_httpsig_profile`.
 - `verified="0"` with an `error` set: a signature was present, in scope, and failed for the reason in `error` — see the table below.
 - `claimed_agent` (the raw `Signature-Agent` request header) is present even when verification didn't succeed, unlike `agent` (`$httpsig_agent`), which is only set on success — compare the two to see who *claimed* to sign versus who actually verified.
+  `agent` is empty for a directory at a non-well-known path; log `$httpsig_agent_url` to identify that signer.
+- A `Signature-Agent` member with parameters (e.g. `;type=directory`) is ignored and never fetched; `auth_httpsig_agent_legacy_type on` accepts `type=directory`.
 
 Aggregate the distribution of claimed vs. verified agents from the log:
 
@@ -88,13 +90,13 @@ grep 'verified="1"' /var/log/nginx/httpsig_observe.log \
 | `signature_mismatch` | Wrong key, or the signature base string doesn't match what the client actually signed | Check covered components match on both sides; check for a proxy in between rewriting headers/URI after the client signed |
 | `expired` | Clock skew beyond `auth_httpsig_max_skew`, or `expires - created` beyond `auth_httpsig_expires_max` | Check NTP sync on both ends; check whether the signer's stated lifetime exceeds your configured ceiling |
 | `profile_mismatch` | Missing a required parameter or covered component for the active profile | Compare the request's `Signature-Input` against [DIRECTIVES.md](DIRECTIVES.md#auth_httpsig_profile)'s required set |
-| `agent_not_allowed` | `Signature-Agent` host isn't in `auth_httpsig_agent_allow` | Add the host, or confirm you intended to reject this signer |
+| `agent_not_allowed` | `Signature-Agent` host isn't in `auth_httpsig_agent_allow`, its path is outside the entry's prefix (a host-only entry allows just the well-known path), or the URL carries a query | Add the host or `host/prefix`, or confirm you intended to reject this signer |
 | `key_unavailable` | Directory fetch didn't yield a usable key for this `keyid` | Check the `directory_*` errors below — this is usually a downstream symptom of one of them |
 | `directory_busy` | Concurrent requests raced the same uncached host | Transient; if persistent, the fetch may be timing out repeatedly (see `directory_unavailable`) |
 | `directory_unavailable` | Fetch subrequest failed (connect/DNS/timeout) | Check `resolver`, connectivity to the target host, and nginx error log for the underlying subrequest failure |
 | `directory_not_https` | Target didn't resolve to HTTPS | Check the `Signature-Agent` host and your internal fetch location's `proxy_pass` scheme |
 | `directory_redirect` | Directory response was a redirect | Not followed by design; point the fetch at the final URL directly, or ask the operator to stop redirecting |
-| `directory_status` | Non-200 response | Check the directory endpoint is actually serving `/.well-known/http-message-signatures-directory` |
+| `directory_status` | Non-200 response | Check the directory endpoint serves the URL in `Signature-Agent` (the well-known path when the member is origin-only), and that your internal fetch location's `proxy_pass` ends in `$httpsig_directory_path` |
 | `directory_media_type` | Response `Content-Type` didn't match the profile's expected type | Check the directory server's `Content-Type` header |
 | `directory_too_large` | Response exceeded `auth_httpsig_key_directory_max_size` | Raise the limit (ceiling 256 KiB) if legitimate, and check `subrequest_output_buffer_size` is at least as large |
 | `directory_empty` | Response body was empty | Check the directory endpoint itself, independent of this module |

@@ -33,10 +33,13 @@ http {
 ## Dynamic key directory
 
 Fetches the signer's key directory at
-`https://<Signature-Agent host>/.well-known/http-message-signatures-directory`
+the URL the `Signature-Agent` member names (an origin-only member is completed to
+`https://<host>/.well-known/http-message-signatures-directory`)
 instead of requiring a pre-provisioned JWKS.
 `auth_httpsig_agent_allow` is the SSRF gate: only the listed authorities
 are ever fetched (see [SECURITY.md](SECURITY.md)).
+A bare authority allows only the well-known path; to accept a directory at
+another path, add a prefix (`agent.bot.example/keys`).
 
 ```nginx
 http {
@@ -62,6 +65,13 @@ http {
     }
 }
 ```
+
+The internal fetch location builds its `proxy_pass` from
+`$httpsig_directory_host$httpsig_directory_path`, so the path of the
+`Signature-Agent` URL is requested (a hard-coded well-known path would
+fetch the wrong document for a member with a custom path).
+A directory at a non-well-known path verifies the signature but leaves
+`$httpsig_agent` unset; use `$httpsig_agent_url` to identify such a signer.
 
 The internal fetch location's `resolver` / `proxy_ssl_*` /
 `subrequest_output_buffer_size` settings are security-relevant, not

@@ -26,6 +26,7 @@ See also: [INSTALL](INSTALL.md) · [EXAMPLES](EXAMPLES.md) ·
 | [auth_httpsig_key_cache_min_ttl](#auth_httpsig_key_cache_min_ttl--auth_httpsig_key_cache_max_ttl) | http, server, location |
 | [auth_httpsig_key_cache_max_ttl](#auth_httpsig_key_cache_min_ttl--auth_httpsig_key_cache_max_ttl) | http, server, location |
 | [auth_httpsig_key_rotation_retry_ttl](#auth_httpsig_key_rotation_retry_ttl) | http, server, location |
+| [auth_httpsig_agent_path_max_entries](#auth_httpsig_agent_path_max_entries) | http, server, location |
 | [auth_httpsig_expires_max](#auth_httpsig_expires_max) | http, server, location |
 | [auth_httpsig_max_skew](#auth_httpsig_max_skew) | http, server, location |
 | [auth_httpsig_nonce_store](#auth_httpsig_nonce_store) | http, server, location |
@@ -33,6 +34,8 @@ See also: [INSTALL](INSTALL.md) · [EXAMPLES](EXAMPLES.md) ·
 | [auth_httpsig_nonce_store_redis](#auth_httpsig_nonce_store_redis) | http |
 | [auth_httpsig_nonce_store_zone](#auth_httpsig_nonce_store_zone) | http |
 | [auth_httpsig_keyid_fallback_allow](#auth_httpsig_keyid_fallback_allow) | http, server, location |
+| [auth_httpsig_agent_legacy_type](#auth_httpsig_agent_legacy_type) | http, server, location |
+| [auth_httpsig_accept_signature](#auth_httpsig_accept_signature) | http, server, location |
 
 All directives are valid in `http`, `server`, and `location` blocks, except
 `auth_httpsig_key_cache_zone`, `auth_httpsig_nonce_store_redis`, and
@@ -220,6 +223,36 @@ With `mode observe`, the same error fails open regardless of
 `auth_httpsig_require`, like every other internal condition described
 in [SECURITY.md](SECURITY.md#fail-open-by-design).
 
+### auth_httpsig_agent_legacy_type
+
+```text
+Syntax:  auth_httpsig_agent_legacy_type on | off;
+Default: auth_httpsig_agent_legacy_type off;
+Context: http, server, location
+```
+
+A `Signature-Agent` member carrying parameters is ignored by default, as
+the protocol requires.
+`on` accepts the older `type=directory` member (and only that parameter)
+for crawlers that have not moved to plain URL members.
+
+### auth_httpsig_accept_signature
+
+```text
+Syntax:  auth_httpsig_accept_signature on | off;
+Default: auth_httpsig_accept_signature on;
+Context: http, server, location
+```
+
+Sends `Accept-Signature` with a `403` this module returns, so a client
+learns what to sign.
+The value is
+`sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;tag="web-bot-auth"`,
+with `;nonce` added under `auth_httpsig_nonce_required on`.
+Other status codes carry no `Accept-Signature`.
+With `satisfy any`, the header can remain on a response another access
+module allowed.
+
 ### `satisfy any` and status codes
 
 With `satisfy any`, nginx OR-aggregates this module's rejection against
@@ -269,26 +302,49 @@ larger file is a configuration-time error, not a runtime fallback.
 ### auth_httpsig_agent_allow
 
 ```text
-Syntax:  auth_httpsig_agent_allow host[:port] ...;
+Syntax:  auth_httpsig_agent_allow host[:port][/prefix] ...;
          auth_httpsig_agent_allow off;
 Default: -
 Context: http, server, location
 ```
 
-Enables the dynamic key directory: the module fetches
-`https://host/.well-known/http-message-signatures-directory` only when a
+Enables the dynamic key directory: the module fetches the key directory
+named by the `Signature-Agent` member only when a
 request carries a `Signature-Input` label tagged for the active
-`auth_httpsig_profile` *and* a `Signature-Agent` that resolves to a host
-on this list (see [SECURITY.md](SECURITY.md) for why this list exists at
-all — it is the SSRF gate for that fetch).
+`auth_httpsig_profile` *and* a `Signature-Agent` whose host and path are
+allowed by this list (see [SECURITY.md](SECURITY.md) for why this list
+exists at all — it is the SSRF gate for that fetch).
 `Signature-Agent` alone never triggers a fetch — an unauthenticated
 client could otherwise use it to amplify traffic toward an allow-listed
 host.
-Hosts not on the list do not trigger a dynamic key-directory fetch. A static
-JWKS, when configured, is still used through the normal static-key path.
 
-The argument is one or more authorities (`host` or `host:port`, exact
-match only — no wildcards), or the single keyword `off`.
+Each argument is an authority (`host` or `host:port`; the host matches
+exactly — no wildcards), optionally followed by a path prefix, or the
+single keyword `off`.
+
+| Entry | Paths fetched |
+|---|---|
+| `host[:port]` | the well-known path only |
+| `host[:port]/prefix` | `/prefix` and everything below it (`/prefix/...`) |
+
+A prefix may not contain control characters, spaces, `%`, `?`, `#`,
+backslashes, or `.` / `..` segments.
+A path outside every entry of its host is not fetched.
+
+Each `Signature-Agent` member is a direct `https` URL of the JWK Set:
+
+- An origin-only value (`https://host` or `https://host/`) is completed to
+  `/.well-known/http-message-signatures-directory`.
+- Any other path is fetched as sent, with the fragment dropped.
+- A member carrying a query is never fetched.
+- A path over 1024 bytes, or one with control characters, spaces,
+  backslashes, `%2e` / `%2f`, or `.` / `..` segments, is not fetched.
+- Members carrying parameters are ignored (see
+  [auth_httpsig_agent_legacy_type](#auth_httpsig_agent_legacy_type)).
+
+A member that is not fetched ends in `agent_not_allowed`.
+A static JWKS, when configured, is still used through the normal
+static-key path.
 
 Repeated invocations in the same block accumulate (like `allow`/`deny`).
 `off` is special: it explicitly discards whatever the parent block would
@@ -320,8 +376,8 @@ Variables are rejected deliberately: this URI is consumed at request time,
 so allowing a variable here would be the one path by which
 client-controlled input could reach the fetch subrequest's target
 location.
-The target host is instead threaded through separately, via
-`$httpsig_directory_host` — see
+The target is instead threaded through separately, via
+`$httpsig_directory_host` and `$httpsig_directory_path` — see
 [EXAMPLES.md](EXAMPLES.md#dynamic-key-directory) for the internal location
 this points at.
 
@@ -438,6 +494,21 @@ stream of unknown `keyid`s force an unlimited rate of refetches against
 the target host.
 
 ## Time-window validation
+
+### auth_httpsig_agent_path_max_entries
+
+```text
+Syntax:  auth_httpsig_agent_path_max_entries number;
+Default: auth_httpsig_agent_path_max_entries 64;
+Context: http, server, location
+```
+
+Caps how many key-cache entries a `Signature-Agent` URL with a path other than the well-known one (allowed by an `auth_httpsig_agent_allow` `host/prefix` entry) may occupy in the key cache zone.
+The URL is chosen by the client before any signature is verified, so without a cap a stream of distinct paths would fill the zone and push legitimate agents into the `key_unavailable` fail-open path.
+At the cap, an expired entry (one not currently being fetched) is reclaimed to make room; if none is expired, a not-yet-cached path is not fetched and resolves to `key_unavailable`.
+Already cached paths keep working, and well-known-path entries are not counted.
+Must be at least `1`.
+Pair a wide prefix with `limit_req`, since each admitted path still costs one outbound fetch.
 
 ### auth_httpsig_expires_max
 
@@ -634,10 +705,10 @@ This is the operator's primary control point; see
 
 ### Nonce key, TTL, and size limit
 
-The store key joins the verified signature's extracted `Signature-Agent`
-host, `keyid`, and `nonce` — the host is included so two signers sharing
-a non-thumbprint `keyid` fallback label cannot collide with each other's
-nonces.
+The store key joins the normalized URL of the fetched key directory
+(`$httpsig_agent_url`), `keyid`, and `nonce` — the URL is included so two
+signers sharing a non-thumbprint `keyid` fallback label cannot collide
+with each other's nonces.
 The store entry's TTL is `expires + auth_httpsig_max_skew - now`: exactly
 as long as the signature itself remains inside its own time window, no
 longer.
@@ -694,12 +765,14 @@ client-facing response.
 |---|---|---|
 | `$httpsig_verified` | a verdict was reached | `1` (success) or `0` (failure); unset for unsigned or out-of-scope requests, for a key-resolution failure (`key_unavailable`, including dynamic-directory fetch failures), and for an internal evaluation error |
 | `$httpsig_keyid` | verification succeeded | the verified `keyid`; normally an RFC 7638 thumbprint, but it may be a raw JWKS `kid` when `auth_httpsig_keyid_fallback_allow` is on |
-| `$httpsig_agent` | verification succeeded and a host was extracted | the host extracted from `Signature-Agent`; unset when no host is available |
+| `$httpsig_agent` | verification succeeded and the directory is the well-known one | the host extracted from `Signature-Agent`; unset for a directory at any other path, because such a URL does not name the domain |
+| `$httpsig_agent_url` | verification succeeded with a fetched directory | the normalized key-directory URL (RFC 3986 syntax- and scheme-based normalization, query and fragment dropped); the identity of the signer, and the key of the cache and the nonce store |
 | `$httpsig_error` | a verdict of failure, or a fail-open decline, was reached | one of the tokens below |
 | `$httpsig_directory_host` | a dynamic key-directory lookup was triggered | the authority (host[:port]) to fetch from — pass to `Host` / `proxy_pass`, never to a client-facing response |
+| `$httpsig_directory_path` | a dynamic key-directory lookup was triggered | the request path to fetch (`/path`); the well-known path when the member is origin-only — pass to `proxy_pass` right after `$httpsig_directory_host` |
 | `$httpsig_directory_hostname` | a dynamic key-directory lookup was triggered | `$httpsig_directory_host` with any `:port` suffix stripped (IPv6 brackets kept) — pass to `proxy_ssl_name` (SNI) only |
 
-`$httpsig_directory_host` and `$httpsig_directory_hostname` exist
+`$httpsig_directory_host`, `$httpsig_directory_path` and `$httpsig_directory_hostname` exist
 specifically to keep client-influenced input (the `Signature-Agent` host)
 out of the `location` block's own configuration text, while still letting
 that host reach `Host` / `proxy_pass` / `proxy_ssl_name` inside the
