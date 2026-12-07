@@ -149,7 +149,7 @@ if [ -n "${HTTPSIG_AGENT_ALLOW:-}" ]; then
             proxy_ssl_name                  \$httpsig_directory_hostname;
             proxy_set_header                Host \$httpsig_directory_host;
             proxy_pass_request_headers      off;
-            proxy_pass  https://\$httpsig_directory_host/.well-known/http-message-signatures-directory;
+            proxy_pass  https://\$httpsig_directory_host\$httpsig_directory_path;
         }"
 fi
 
