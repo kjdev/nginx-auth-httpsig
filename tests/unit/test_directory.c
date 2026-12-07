@@ -296,6 +296,7 @@ TEST(directory_allowed_exact_match)
 {
     ngx_array_t *allow;
     ngx_str_t    host, *entry;
+    ngx_str_t    wk = str("/.well-known/x");
 
     allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
     entry = ngx_array_push(allow);
@@ -303,7 +304,7 @@ TEST(directory_allowed_exact_match)
 
     host = str("bot.example.com");
 
-    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_allowed(allow, &host));
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_allowed(allow, &host, &wk, 1));
 
     return 0;
 }
@@ -313,6 +314,7 @@ TEST(directory_allowed_rejects_prefix_variant)
 {
     ngx_array_t *allow;
     ngx_str_t    host, *entry;
+    ngx_str_t    wk = str("/.well-known/x");
 
     allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
     entry = ngx_array_push(allow);
@@ -320,7 +322,7 @@ TEST(directory_allowed_rejects_prefix_variant)
 
     host = str("evil-bot.example.com");
 
-    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host));
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &wk, 1));
 
     return 0;
 }
@@ -330,6 +332,7 @@ TEST(directory_allowed_rejects_suffix_variant)
 {
     ngx_array_t *allow;
     ngx_str_t    host, *entry;
+    ngx_str_t    wk = str("/.well-known/x");
 
     allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
     entry = ngx_array_push(allow);
@@ -337,7 +340,98 @@ TEST(directory_allowed_rejects_suffix_variant)
 
     host = str("bot.example.com");
 
-    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host));
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &wk, 1));
+
+    return 0;
+}
+
+
+TEST(directory_allowed_host_only_needs_well_known)
+{
+    ngx_array_t *allow;
+    ngx_str_t    host, path, *entry;
+
+    allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
+    entry = ngx_array_push(allow);
+    *entry = str("bot.example.com");
+    host = str("bot.example.com");
+    path = str("/keys/a.json");
+
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        1));
+
+    return 0;
+}
+
+
+TEST(directory_allowed_path_prefix)
+{
+    ngx_array_t *allow;
+    ngx_str_t    host, path, *entry;
+
+    allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
+    entry = ngx_array_push(allow);
+    *entry = str("bot.example.com/keys");
+    host = str("bot.example.com");
+
+    path = str("/keys");
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+    path = str("/keys/a.json");
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+    path = str("/keys2/a.json");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+    path = str("/other");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+    path = str("/keys/a.json?v=2");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        0));
+
+    return 0;
+}
+
+
+TEST(directory_allowed_rejects_query_on_well_known)
+{
+    ngx_array_t *allow;
+    ngx_str_t    host, path, *entry;
+
+    allow = ngx_array_create(pool, 1, sizeof(ngx_str_t));
+    entry = ngx_array_push(allow);
+    *entry = str("bot.example.com");
+    host = str("bot.example.com");
+    path = str("/.well-known/x?v=1");
+
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(allow, &host, &path,
+                                                        1));
+
+    return 0;
+}
+
+
+TEST(directory_prefix_ok)
+{
+    ngx_str_t p;
+
+    p = str("/keys");
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/keys/");
+    ASSERT_EQ_INT(1, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("keys");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/a/../b");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/a/./b");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/a%2fb");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/a?b");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
 
     return 0;
 }
@@ -347,13 +441,14 @@ TEST(directory_allowed_rejects_null_and_empty)
 {
     ngx_array_t *empty;
     ngx_str_t    host;
+    ngx_str_t    wk = str("/.well-known/x");
 
     host = str("bot.example.com");
 
-    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(NULL, &host));
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(NULL, &host, &wk, 1));
 
     empty = ngx_array_create(pool, 1, sizeof(ngx_str_t));
-    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(empty, &host));
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_allowed(empty, &host, &wk, 1));
 
     return 0;
 }
@@ -769,6 +864,10 @@ TEST_SUITE(directory)
     RUN(directory_allowed_rejects_prefix_variant);
     RUN(directory_allowed_rejects_suffix_variant);
     RUN(directory_allowed_rejects_null_and_empty);
+    RUN(directory_allowed_host_only_needs_well_known);
+    RUN(directory_allowed_path_prefix);
+    RUN(directory_allowed_rejects_query_on_well_known);
+    RUN(directory_prefix_ok);
     RUN(directory_ttl_header_absent_is_floor);
     RUN(directory_ttl_max_age_zero_is_floor);
     RUN(directory_ttl_no_store_is_floor);

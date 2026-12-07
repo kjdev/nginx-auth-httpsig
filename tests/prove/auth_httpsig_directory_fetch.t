@@ -779,7 +779,8 @@ our $CustomPathConfig = <<'_EOC_';
     auth_httpsig_mode                   observe;
     auth_httpsig_key_directory_request  /httpsig_fetch;
     auth_httpsig_agent_allow
-        127.0.0.1:18467;
+        127.0.0.1:18467
+        127.0.0.1:18467/keys;
 
     location /t {
         default_type       text/plain;
@@ -1476,7 +1477,7 @@ verified:1 error: agent: url:https://127.0.0.1:18467/keys/a.json
 
 
 
-=== TEST 40: a query on the Signature-Agent URL is fetched but dropped from the identity
+=== TEST 40: a Signature-Agent URL carrying a query is not fetched
 --- http_config eval: $::HttpConfig
 --- config eval: $::CustomPathConfig
 --- more_headers eval
@@ -1486,10 +1487,25 @@ main::sign_headers(['sig1="https://127.0.0.1:18467/keys/b.json?v=2"'])
 GET /t
 --- error_code: 200
 --- response_body chomp
-verified:1 error: agent: url:https://127.0.0.1:18467/keys/b.json
---- grep_error_log eval: qr/18467 GET \/keys\/b\.json\S*/
---- grep_error_log_out
-18467 GET /keys/b.json?v=2
+verified: error:agent_not_allowed agent: url:
+--- no_error_log
+18467 GET /keys/b.json
+
+
+
+=== TEST 40b: a Signature-Agent path outside the allowed prefix is not fetched
+--- http_config eval: $::HttpConfig
+--- config eval: $::CustomPathConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers(['sig1="https://127.0.0.1:18467/other/d.json"'])
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified: error:agent_not_allowed agent: url:
+--- no_error_log
+18467 GET /other/d.json
 
 
 

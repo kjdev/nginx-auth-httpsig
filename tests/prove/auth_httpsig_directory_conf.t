@@ -280,3 +280,16 @@ zone "httpsig_keys:1k" is too small
 --- must_die
 --- error_log
 "auth_httpsig_mode" is not "off" but no "auth_httpsig_jwks_file" is configured
+
+
+
+=== TEST 16: an agent_path_max_entries of 0 is rejected
+--- config
+    auth_httpsig_agent_path_max_entries  0;
+
+    location /t {
+        return 200;
+    }
+--- must_die
+--- error_log
+"auth_httpsig_agent_path_max_entries" must be at least 1
