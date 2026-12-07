@@ -308,7 +308,7 @@ TEST(profile_agent_host_extracts_valid_host){
 
     ASSERT_EQ_INT(NGX_OK, build_fixture(pool, &fx));
 
-    agent = str("\"https://Example.COM:443/agents/1\"");
+    agent = str("\"https://Example.COM:443\"");
     push_header(pool, fx.req->headers,
                 &(ngx_str_t) ngx_string("signature-agent"), &agent);
 
@@ -327,6 +327,8 @@ TEST(profile_agent_host_extracts_valid_host){
                                                   &result));
     ASSERT_EQ_INT(NGX_AUTH_HTTPSIG_RESULT_OK, result);
     ASSERT_STR_EQ(sig.agent_host, "example.com");
+    ASSERT_STR_EQ(sig.agent_url,
+                  "https://example.com/.well-known/http-message-signatures-directory");
 
     ngx_auth_httpsig_keys_free(fx.keys);
     EVP_PKEY_free(fx.pkey);
@@ -427,7 +429,7 @@ TEST(profile_agent_host_extracts_bracketed_ipv6){
 
     ASSERT_EQ_INT(NGX_OK, build_fixture(pool, &fx));
 
-    agent = str("\"https://[2001:DB8::1]:443/agents/1\"");
+    agent = str("\"https://[2001:DB8::1]:443/.well-known/http-message-signatures-directory\"");
     push_header(pool, fx.req->headers,
                 &(ngx_str_t) ngx_string("signature-agent"), &agent);
 
@@ -1066,6 +1068,153 @@ TEST(profile_agent_identity_empty_when_no_usable_entry){
 }
 
 
+#define WK_PATH "/.well-known/http-message-signatures-directory"
+
+static ngx_int_t
+target_of(ngx_pool_t *pool, const char *value,
+    ngx_auth_httpsig_agent_target_t *t)
+{
+    static const ngx_str_t wk = ngx_string(WK_PATH);
+    ngx_array_t *raws;
+
+    raws = lines(pool, value, NULL);
+
+    return ngx_auth_httpsig_profile_agent_target(pool, raws, NULL, 0, &wk, t);
+}
+
+TEST(profile_agent_target_origin_only_completes_well_known){
+    ngx_auth_httpsig_agent_target_t t;
+
+    ASSERT_EQ_INT(NGX_OK, target_of(pool, "\"https://Bot.Example.com\"", &t));
+    ASSERT_STR_EQ(t.authority, "bot.example.com");
+    ASSERT_STR_EQ(t.path, WK_PATH);
+    ASSERT_STR_EQ(t.url, "https://bot.example.com" WK_PATH);
+    ASSERT_EQ_INT(1, t.well_known);
+
+    return 0;
+}
+
+TEST(profile_agent_target_root_slash_completes_and_drops_query){
+    ngx_auth_httpsig_agent_target_t t;
+
+    ASSERT_EQ_INT(NGX_OK, target_of(pool, "\"https://bot.example.com/?a=1\"", &t));
+    ASSERT_STR_EQ(t.path, WK_PATH);
+    ASSERT_EQ_INT(1, t.well_known);
+
+    return 0;
+}
+
+TEST(profile_agent_target_explicit_well_known_is_well_known){
+    ngx_auth_httpsig_agent_target_t t;
+
+    ASSERT_EQ_INT(NGX_OK,
+                  target_of(pool, "\"https://bot.example.com:443" WK_PATH "\"", &t));
+    ASSERT_STR_EQ(t.url, "https://bot.example.com" WK_PATH);
+    ASSERT_EQ_INT(1, t.well_known);
+
+    return 0;
+}
+
+TEST(profile_agent_target_custom_path_fetched_as_sent){
+    ngx_auth_httpsig_agent_target_t t;
+
+    ASSERT_EQ_INT(NGX_OK,
+                  target_of(pool, "\"https://bot.example.com/keys/a.json?v=2\"", &t));
+    ASSERT_STR_EQ(t.authority, "bot.example.com");
+    ASSERT_STR_EQ(t.path, "/keys/a.json?v=2");
+    ASSERT_STR_EQ(t.url, "https://bot.example.com/keys/a.json");
+    ASSERT_EQ_INT(0, t.well_known);
+
+    return 0;
+}
+
+TEST(profile_agent_target_fragment_not_fetched){
+    ngx_auth_httpsig_agent_target_t t;
+
+    ASSERT_EQ_INT(NGX_OK,
+                  target_of(pool, "\"https://bot.example.com/keys#frag\"", &t));
+    ASSERT_STR_EQ(t.path, "/keys");
+
+    return 0;
+}
+
+TEST(profile_agent_target_rejects_unusable_paths){
+    ngx_auth_httpsig_agent_target_t t;
+    static const char *bad[] = {
+        "\"https://b.example/a/../b\"",
+        "\"https://b.example/a/./b\"",
+        "\"https://b.example/a/..\"",
+        "\"https://b.example/a%2eb\"",
+        "\"https://b.example/a%2Fb\"",
+        "\"https://b.example/a b\"",
+        "\"https://b.example/a%zz\"",
+        "\"http://b.example/a\"",
+        NULL
+    };
+    size_t i;
+
+    for (i = 0; bad[i] != NULL; i++) {
+        if (target_of(pool, bad[i], &t) != NGX_DECLINED) {
+            fprintf(stderr, "  accepted: %s\n", bad[i]);
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+TEST(profile_agent_target_rejects_overlong){
+    ngx_auth_httpsig_agent_target_t t;
+    char buf[NGX_AUTH_HTTPSIG_AGENT_PATH_MAX + 64];
+    size_t n;
+
+    n = (size_t) snprintf(buf, sizeof(buf), "\"https://b.example/");
+    memset(buf + n, 'a', NGX_AUTH_HTTPSIG_AGENT_PATH_MAX);
+    n += NGX_AUTH_HTTPSIG_AGENT_PATH_MAX;
+    buf[n++] = '"';
+    buf[n] = '\0';
+
+    ASSERT_EQ_INT(NGX_DECLINED, target_of(pool, buf, &t));
+
+    return 0;
+}
+
+TEST(profile_verify_sets_url_but_not_host_for_custom_path){
+    profile_fixture_t fx;
+    ngx_auth_httpsig_profile_ctx_t pctx;
+    ngx_auth_httpsig_signature_t sig;
+    ngx_auth_httpsig_result_t result;
+    ngx_str_t input_text, agent;
+
+    ASSERT_EQ_INT(NGX_OK, build_fixture(pool, &fx));
+
+    agent = str("\"https://example.com/agents/1\"");
+    push_header(pool, fx.req->headers,
+                &(ngx_str_t) ngx_string("signature-agent"), &agent);
+
+    input_text = fmt(pool,
+                     "sig1=(\"@target-uri\" \"@authority\" \"signature-agent\");"
+                     "created=%d;expires=%d;keyid=\"%.*s\";tag=\"web-bot-auth\"",
+                     TEST_NOW - 5, TEST_NOW + 55,
+                     (int) fx.thumbprint.len, (char *) fx.thumbprint.data);
+
+    attach_signature(pool, &fx, &input_text, "sig1");
+
+    pctx = build_ctx(&fx);
+
+    ASSERT_EQ_INT(NGX_OK,
+                  ngx_auth_httpsig_profile_verify(pool, &pctx, fx.req, &sig,
+                                                  &result));
+    ASSERT_EQ_INT(NGX_AUTH_HTTPSIG_RESULT_OK, result);
+    ASSERT_EQ_INT(0, sig.agent_host.len);
+    ASSERT_STR_EQ(sig.agent_url, "https://example.com/agents/1");
+
+    ngx_auth_httpsig_keys_free(fx.keys);
+    EVP_PKEY_free(fx.pkey);
+
+    return 0;
+}
+
 TEST(profile_select_label_picks_first_tagged_entry){
     ngx_auth_httpsig_profile_t profile;
     ngx_array_t *raws;
@@ -1644,6 +1793,14 @@ TEST_SUITE(profile){
     RUN(agent_url_normalize_equivalent_forms_match);
     RUN(profile_agent_identity_uses_selected_entry);
     RUN(profile_agent_identity_empty_when_no_usable_entry);
+    RUN(profile_agent_target_origin_only_completes_well_known);
+    RUN(profile_agent_target_root_slash_completes_and_drops_query);
+    RUN(profile_agent_target_explicit_well_known_is_well_known);
+    RUN(profile_agent_target_custom_path_fetched_as_sent);
+    RUN(profile_agent_target_fragment_not_fetched);
+    RUN(profile_agent_target_rejects_unusable_paths);
+    RUN(profile_agent_target_rejects_overlong);
+    RUN(profile_verify_sets_url_but_not_host_for_custom_path);
     RUN(profile_select_label_picks_first_tagged_entry);
     RUN(profile_select_label_outputs_selected_entrys_keyid);
     RUN(profile_select_label_declines_on_tag_mismatch);

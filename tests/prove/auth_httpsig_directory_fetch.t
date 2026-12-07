@@ -754,6 +754,55 @@ our $RotationRescueStaticConfig = <<'_EOC_';
     }
 _EOC_
 
+# Origin that serves the same JWKS at the well-known path and at a custom
+# path, so the fetched path can be told apart in the access log.
+$HttpConfig .= <<'_EOC_';
+    server {
+        listen  127.0.0.1:18467 ssl;
+        server_name  directory-custom-path;
+
+        ssl_certificate      $TEST_NGINX_DATA_DIR/directory-cert.pem;
+        ssl_certificate_key  $TEST_NGINX_DATA_DIR/directory-key.pem;
+
+        access_log  $TEST_NGINX_SERVROOT/logs/error.log  directory_fetch;
+
+        location ~ ^(/\.well-known/http-message-signatures-directory|/keys/[ab]\.json)$ {
+            default_type  application/http-message-signatures-directory+json;
+            return 200 '{"keys":[{"kty":"OKP","crv":"Ed25519","x":"xCpJVzjaTB6A8s8QGZO8OuhOsE7XVdsUw82inWca4f0","kid":"PdxXhn7dNHVGUgmgckoHmbcG9hsWAnqedH8vCuwIxMA"}]}';
+        }
+    }
+_EOC_
+
+# The internal fetch location forwards $httpsig_directory_path, so the
+# Signature-Agent URL path (or the completed well-known path) is requested.
+our $CustomPathConfig = <<'_EOC_';
+    auth_httpsig_mode                   observe;
+    auth_httpsig_key_directory_request  /httpsig_fetch;
+    auth_httpsig_agent_allow
+        127.0.0.1:18467;
+
+    location /t {
+        default_type       text/plain;
+        sub_filter_types    text/plain;
+        sub_filter          'RESPONSE_MARKER'  'verified:$httpsig_verified error:$httpsig_error agent:$httpsig_agent url:$httpsig_agent_url';
+        sub_filter_once      on;
+        proxy_pass  http://127.0.0.1:18449/marker;
+    }
+
+    location = /httpsig_fetch {
+        internal;
+        auth_httpsig_mode                 off;
+        auth_httpsig_agent_allow          off;
+        resolver                          1.1.1.1;
+        subrequest_output_buffer_size     128k;
+        proxy_ssl_verify                off;
+        proxy_ssl_server_name           on;
+        proxy_ssl_name                  $httpsig_directory_hostname;
+        proxy_set_header                Host $httpsig_directory_host;
+        proxy_pass  https://$httpsig_directory_host$httpsig_directory_path;
+    }
+_EOC_
+
 # $agent is either a bare host (legacy behavior: one line, quoted
 # sf-string form, e.g. "127.0.0.1:18443") or an arrayref of raw
 # Signature-Agent field values, one per header line, e.g.
@@ -1387,3 +1436,70 @@ verified:1 error:
 --- grep_error_log eval: qr/18466 GET \/\.well-known\/http-message-signatures-directory\S*/
 --- grep_error_log_out
 18466 GET /.well-known/http-message-signatures-directory
+
+
+
+=== TEST 38: an origin-only Signature-Agent is completed to the well-known path and identified by that URL
+--- http_config eval: $::HttpConfig
+--- config eval: $::CustomPathConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers('127.0.0.1:18467')
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified:1 error: agent:127.0.0.1 url:https://127.0.0.1:18467/.well-known/http-message-signatures-directory
+--- grep_error_log eval: qr/18467 GET \/\S*/
+--- grep_error_log_out
+18467 GET /.well-known/http-message-signatures-directory
+
+
+
+=== TEST 39: a Signature-Agent with a custom path is fetched as sent and does not name the domain
+--- http_config eval: $::HttpConfig
+--- config eval: $::CustomPathConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers(['sig1="https://127.0.0.1:18467/keys/a.json"'])
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified:1 error: agent: url:https://127.0.0.1:18467/keys/a.json
+--- grep_error_log eval: qr/18467 GET \/keys\/\S*/
+--- grep_error_log_out
+18467 GET /keys/a.json
+
+
+
+=== TEST 40: a query on the Signature-Agent URL is fetched but dropped from the identity
+--- http_config eval: $::HttpConfig
+--- config eval: $::CustomPathConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers(['sig1="https://127.0.0.1:18467/keys/b.json?v=2"'])
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified:1 error: agent: url:https://127.0.0.1:18467/keys/b.json
+--- grep_error_log eval: qr/18467 GET \/keys\/b\.json\S*/
+--- grep_error_log_out
+18467 GET /keys/b.json?v=2
+
+
+
+=== TEST 41: a type=directory member is ignored by default
+--- http_config eval: $::HttpConfig
+--- config eval: $::CustomPathConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers(['sig1="https://127.0.0.1:18467/keys/c.json";type=directory'])
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified: error:agent_not_allowed agent: url:
+--- no_error_log
+18467 GET /keys/c.json
