@@ -168,6 +168,7 @@ ngx_auth_httpsig_profile_verify(ngx_pool_t *pool,
     const ngx_auth_httpsig_sfv_value_t *sig_value;
     ngx_auth_httpsig_base_reason_t base_reason;
     ngx_str_t input_raw, sig_raw, base;
+    ngx_auth_httpsig_agent_target_t target;
     ngx_array_t *agent_raws;
     ngx_int_t rc;
     ngx_flag_t agent_present;
@@ -347,11 +348,23 @@ ngx_auth_httpsig_profile_verify(ngx_pool_t *pool,
         return rc;
     }
 
-    /* Step 15: only on success, extract the Signature-Agent host. */
-    if (agent_present) {
-        ngx_auth_httpsig_profile_agent_host(pool, agent_raws, &sig->label,
-                                            pctx->agent_legacy_type,
-                                            &sig->agent_host);
+    /* Step 15: only on success, derive the Signature-Agent identity. */
+    if (agent_present
+        && ngx_auth_httpsig_profile_agent_target(pool, agent_raws,
+                                                 &sig->label,
+                                                 pctx->agent_legacy_type,
+                                                 &profile->directory_path,
+                                                 &target)
+        == NGX_OK)
+    {
+        sig->agent_url = target.url;
+
+        if (target.well_known) {
+            ngx_auth_httpsig_profile_agent_host(pool, agent_raws,
+                                                &sig->label,
+                                                pctx->agent_legacy_type,
+                                                &sig->agent_host);
+        }
     }
 
     return NGX_OK;
@@ -1295,4 +1308,184 @@ ngx_auth_httpsig_profile_agent_identity(ngx_pool_t *pool,
         out->len = 0;
         out->data = NULL;
     }
+}
+
+
+/*
+ * Rejects a request target that must not be forwarded to the directory
+ * host. The path is checked as sent: "%2e" / "%2f" are refused outright
+ * rather than decoded, so a dot-segment or an extra separator cannot be
+ * smuggled past the literal checks.
+ */
+static ngx_flag_t
+ngx_auth_httpsig_agent_path_ok(const u_char *path, size_t path_len,
+    const u_char *query, size_t query_len)
+{
+    const u_char *p, *end, *seg;
+    size_t seg_len;
+
+    if (path_len + query_len > NGX_AUTH_HTTPSIG_AGENT_PATH_MAX) {
+        return 0;
+    }
+
+    end = path + path_len;
+
+    for (p = path; p < end; p++) {
+        if (*p <= ' ' || *p >= 0x7f || *p == '\\') {
+            return 0;
+        }
+
+        if (*p == '%' && end - p >= 3 && p[1] == '2'
+            && (p[2] == 'e' || p[2] == 'E' || p[2] == 'f' || p[2] == 'F'))
+        {
+            return 0;
+        }
+    }
+
+    for (p = query; p < query + query_len; p++) {
+        if (*p <= ' ' || *p >= 0x7f) {
+            return 0;
+        }
+    }
+
+    for (seg = path; seg < end; ) {
+        seg++;
+        p = seg;
+
+        while (p < end && *p != '/') {
+            p++;
+        }
+
+        seg_len = (size_t) (p - seg);
+
+        if ((seg_len == 1 && seg[0] == '.')
+            || (seg_len == 2 && seg[0] == '.' && seg[1] == '.'))
+        {
+            return 0;
+        }
+
+        seg = p;
+    }
+
+    return 1;
+}
+
+
+ngx_int_t
+ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    const ngx_str_t *well_known_path, ngx_auth_httpsig_agent_target_t *target)
+{
+    ngx_str_t url, synth;
+    u_char *host_start, *host_end, *authority_end, *end, *path_end, *p;
+    u_char *query;
+    size_t path_len, query_len;
+    ngx_int_t rc;
+
+    if (pool == NULL || raws == NULL || well_known_path == NULL
+        || target == NULL)
+    {
+        return NGX_ERROR;
+    }
+
+    ngx_memzero(target, sizeof(ngx_auth_httpsig_agent_target_t));
+
+    if (ngx_auth_httpsig_profile_agent_url(pool, raws, label, legacy_type,
+                                           &url)
+        != NGX_OK
+        || ngx_auth_httpsig_profile_agent_bounds(&url, &host_start,
+                                                 &host_end, &authority_end)
+        != NGX_OK)
+    {
+        return NGX_DECLINED;
+    }
+
+    ngx_auth_httpsig_profile_agent_copy(pool, host_start, authority_end,
+                                        &target->authority);
+    if (target->authority.data == NULL) {
+        return NGX_ERROR;
+    }
+
+    end = url.data + url.len;
+    path_end = authority_end;
+
+    while (path_end < end && *path_end != '?' && *path_end != '#') {
+        path_end++;
+    }
+
+    path_len = (size_t) (path_end - authority_end);
+    query = NULL;
+    query_len = 0;
+
+    if (path_end < end && *path_end == '?') {
+        query = path_end;
+        p = path_end;
+
+        while (p < end && *p != '#') {
+            p++;
+        }
+
+        query_len = (size_t) (p - query);
+    }
+
+    /* the well-known URL in identity form, to tell completion and an
+     * explicit well-known value from any other directory */
+    synth.len = 8 + target->authority.len + well_known_path->len;
+    synth.data = ngx_pnalloc(pool, synth.len);
+    if (synth.data == NULL) {
+        return NGX_ERROR;
+    }
+
+    p = ngx_cpymem(synth.data, "https://", 8);
+    p = ngx_cpymem(p, target->authority.data, target->authority.len);
+    ngx_memcpy(p, well_known_path->data, well_known_path->len);
+
+    if (path_len == 0 || (path_len == 1 && authority_end[0] == '/')) {
+        target->path = *well_known_path;
+
+        rc = ngx_auth_httpsig_agent_url_normalize(pool, &synth, &target->url);
+        if (rc != NGX_OK) {
+            return rc;
+        }
+
+        target->well_known = 1;
+        return NGX_OK;
+    }
+
+    if (!ngx_auth_httpsig_agent_path_ok(authority_end, path_len, query,
+                                        query_len))
+    {
+        return NGX_DECLINED;
+    }
+
+    target->path.len = path_len + query_len;
+    target->path.data = ngx_pnalloc(pool, target->path.len);
+    if (target->path.data == NULL) {
+        return NGX_ERROR;
+    }
+
+    p = ngx_cpymem(target->path.data, authority_end, path_len);
+    if (query_len > 0) {
+        ngx_memcpy(p, query, query_len);
+    }
+
+    rc = ngx_auth_httpsig_agent_url_normalize(pool, &url, &target->url);
+    if (rc != NGX_OK) {
+        return rc;
+    }
+
+    {
+        ngx_str_t wk;
+
+        rc = ngx_auth_httpsig_agent_url_normalize(pool, &synth, &wk);
+        if (rc != NGX_OK) {
+            return rc;
+        }
+
+        target->well_known = wk.len == target->url.len
+                             && ngx_memcmp(wk.data, target->url.data,
+                                           wk.len) == 0;
+    }
+
+    return NGX_OK;
 }

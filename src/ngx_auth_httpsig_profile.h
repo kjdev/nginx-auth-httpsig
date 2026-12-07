@@ -82,7 +82,11 @@ typedef struct {
     ngx_uint_t                               covered; /* NGX_AUTH_HTTPSIG_COMP_* bits actually seen */
     const ngx_auth_httpsig_sfv_inner_list_t *components;
     ngx_str_t                                signature; /* raw bytes, decoded from the Signature field */
-    ngx_str_t                                agent_host; /* set only once verification succeeds */
+    ngx_str_t                                agent_host; /* set only once verification succeeds,
+                                                          * and only when the directory is the
+                                                          * profile's well-known one */
+    ngx_str_t                                agent_url;  /* normalized directory URL; set only
+                                                          * once verification succeeds */
 } ngx_auth_httpsig_signature_t;
 
 /*
@@ -253,6 +257,40 @@ ngx_int_t ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool,
 void ngx_auth_httpsig_profile_agent_identity(ngx_pool_t *pool,
     const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
     ngx_str_t *out);
+
+/* Longest "path[?query]" accepted as a key-directory fetch target. */
+#define NGX_AUTH_HTTPSIG_AGENT_PATH_MAX  1024
+
+/*
+ * Where a Signature-Agent member points: the fetch target and the
+ * identity derived from it.
+ */
+typedef struct {
+    ngx_str_t   authority;   /* lowercased host[:port] */
+    ngx_str_t   path;        /* request target to fetch: path[?query] */
+    ngx_str_t   url;         /* normalized URL of the directory fetched
+                              * (no query); the identity and cache key */
+    ngx_flag_t  well_known;  /* the directory is at the well-known path,
+                              * so it names the domain */
+} ngx_auth_httpsig_agent_target_t;
+
+/*
+ * Resolves a Signature-Agent field (see
+ * ngx_auth_httpsig_profile_agent_host() for `raws` / `label` /
+ * `legacy_type`) to a fetch target. An empty path or "/" is completed
+ * to `well_known_path` (without the query); any other path and query are
+ * fetched as sent. A path that carries a control character or space, an
+ * escaped "/" or ".", a dot-segment or a malformed escape, or a target
+ * longer than NGX_AUTH_HTTPSIG_AGENT_PATH_MAX is not usable.
+ *
+ * Return value:
+ *   NGX_OK        `*target` is filled.
+ *   NGX_DECLINED  no usable https member, or an unusable path.
+ *   NGX_ERROR     a required argument is NULL, or allocation failed.
+ */
+ngx_int_t ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    const ngx_str_t *well_known_path, ngx_auth_httpsig_agent_target_t *target);
 
 
 #endif /* NGX_AUTH_HTTPSIG_PROFILE_H */

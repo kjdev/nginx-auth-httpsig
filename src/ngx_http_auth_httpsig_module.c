@@ -157,7 +157,11 @@ typedef struct {
     ngx_auth_httpsig_fetch_reason_t  directory_reason;
     ngx_str_t                        keyid;
     ngx_str_t                        agent;
+    ngx_str_t                        agent_url;
     ngx_str_t                        directory_host;
+    ngx_str_t                        directory_path;
+    ngx_str_t                        directory_key;  /* normalized URL:
+                                                      * cache key */
     ngx_str_t                        jwks;           /* fetched body,
                                                       * r->pool */
     ngx_uint_t                       directory_generation;
@@ -171,7 +175,7 @@ typedef struct {
 typedef struct {
     ngx_http_auth_httpsig_ctx_t  *ctx;
     ngx_auth_httpsig_cache_ctx_t *cache;
-    ngx_str_t                     host;
+    ngx_str_t                     host;     /* the cache key */
     time_t                        retry_ttl;
 } ngx_http_auth_httpsig_directory_cleanup_t;
 
@@ -218,6 +222,10 @@ static ngx_int_t ngx_http_auth_httpsig_variable_keyid(
 static ngx_int_t ngx_http_auth_httpsig_variable_agent(
     ngx_http_request_t *r, ngx_http_variable_value_t *v, uintptr_t data);
 static ngx_int_t ngx_http_auth_httpsig_variable_directory_host(
+    ngx_http_request_t *r, ngx_http_variable_value_t *v, uintptr_t data);
+static ngx_int_t ngx_http_auth_httpsig_variable_directory_path(
+    ngx_http_request_t *r, ngx_http_variable_value_t *v, uintptr_t data);
+static ngx_int_t ngx_http_auth_httpsig_variable_agent_url(
     ngx_http_request_t *r, ngx_http_variable_value_t *v, uintptr_t data);
 static ngx_int_t ngx_http_auth_httpsig_variable_directory_hostname(
     ngx_http_request_t *r, ngx_http_variable_value_t *v, uintptr_t data);
@@ -527,6 +535,14 @@ static ngx_http_variable_t ngx_http_auth_httpsig_variables[] = {
 
     { ngx_string("httpsig_directory_host"), NULL,
       ngx_http_auth_httpsig_variable_directory_host,
+      0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
+
+    { ngx_string("httpsig_directory_path"), NULL,
+      ngx_http_auth_httpsig_variable_directory_path,
+      0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
+
+    { ngx_string("httpsig_agent_url"), NULL,
+      ngx_http_auth_httpsig_variable_agent_url,
       0, NGX_HTTP_VAR_NOCACHEABLE, 0 },
 
     { ngx_string("httpsig_directory_hostname"), NULL,
@@ -1967,7 +1983,7 @@ ngx_http_auth_httpsig_directory_fail_open_release(
     time_t retry_ttl, ngx_auth_httpsig_fetch_reason_t reason)
 {
     ctx->claimed = 0;
-    ngx_auth_httpsig_cache_release(cache, &ctx->directory_host,
+    ngx_auth_httpsig_cache_release(cache, &ctx->directory_key,
                                    ngx_time() + retry_ttl);
 
     return ngx_http_auth_httpsig_directory_fail_open(ctx, reason);
@@ -2028,7 +2044,8 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     ngx_http_post_subrequest_t *ps;
     ngx_http_request_t *sr;
     ngx_array_t *sig_input, *sig_agent;
-    ngx_str_t agent_host, host, jwks, label, keyid;
+    ngx_auth_httpsig_agent_target_t target;
+    ngx_str_t host, jwks, label, keyid;
     ngx_auth_httpsig_host_reason_t host_reason;
     ngx_auth_httpsig_cache_status_t status;
     ngx_auth_httpsig_keys_t *keys;
@@ -2119,12 +2136,17 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
         return NGX_DECLINED;
     }
 
-    ngx_auth_httpsig_profile_agent_authority(r->pool, sig_agent, &label,
-                                             lcf->agent_legacy_type,
-                                             &agent_host);
+    rc = ngx_auth_httpsig_profile_agent_target(r->pool, sig_agent, &label,
+                                               lcf->agent_legacy_type,
+                                               &lcf->profile.def->directory_path,
+                                               &target);
+    if (rc == NGX_ERROR) {
+        return NGX_ERROR;
+    }
 
-    if (agent_host.len == 0
-        || ngx_auth_httpsig_directory_normalize_host(r->pool, &agent_host,
+    if (rc == NGX_DECLINED
+        || ngx_auth_httpsig_directory_normalize_host(r->pool,
+                                                     &target.authority,
                                                      &host, &host_reason)
         != NGX_OK
         || !ngx_auth_httpsig_directory_allowed(lcf->directory.allow,
@@ -2135,11 +2157,14 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     }
 
     ctx->directory_host = host;
+    ctx->directory_path = target.path;
+    ctx->directory_key = target.url;
 
     mcf = ngx_http_get_module_main_conf(r, ngx_http_auth_httpsig_module);
     cache = mcf->shm_zone->data;
 
-    if (ngx_auth_httpsig_cache_lookup(cache, r->pool, &host, ngx_time(),
+    if (ngx_auth_httpsig_cache_lookup(cache, r->pool, &ctx->directory_key,
+                                      ngx_time(),
                                       &jwks, &status,
                                       &ctx->directory_generation)
         != NGX_OK)
@@ -2181,7 +2206,7 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
                 rotation_retry_ttl = lcf->directory.key_rotation_retry_ttl;
 
                 if (ngx_auth_httpsig_cache_claim_rotation_refetch(cache,
-                                                                  &host,
+                                                                  &ctx->directory_key,
                                                                   ngx_time(),
                                                                   rotation_retry_ttl)
                     == NGX_OK)
@@ -2242,7 +2267,7 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     cln_data = cln->data;
     cln_data->ctx = ctx;
     cln_data->cache = cache;
-    cln_data->host = host;
+    cln_data->host = target.url;
     cln_data->retry_ttl = retry_ttl;
 
     ps = ngx_palloc(r->pool, sizeof(ngx_http_post_subrequest_t));
@@ -2471,7 +2496,7 @@ ngx_http_auth_httpsig_directory_done(ngx_http_request_t *sr, void *data,
                                                      lcf->directory.
                                                      cache_max_ttl);
 
-                ngx_auth_httpsig_cache_store(cache, &ctx->directory_host,
+                ngx_auth_httpsig_cache_store(cache, &ctx->directory_key,
                                              &ctx->jwks, now + ttl,
                                              lcf->directory.cache_min_ttl,
                                              &ctx->directory_generation);
@@ -2498,7 +2523,7 @@ ngx_http_auth_httpsig_directory_done(ngx_http_request_t *sr, void *data,
         }
 
         ctx->directory_reason = reason;
-        ngx_auth_httpsig_cache_release(cache, &ctx->directory_host,
+        ngx_auth_httpsig_cache_release(cache, &ctx->directory_key,
                                        now + lcf->directory.cache_min_ttl);
     }
 
@@ -2564,14 +2589,14 @@ ngx_http_auth_httpsig_resolve_keys(ngx_http_request_t *r,
 
     if (mcf->local_keys != NULL && ctx->directory_generation != 0) {
         keys = ngx_auth_httpsig_keys_cache_get(mcf->local_keys,
-                                               &ctx->directory_host,
+                                               &ctx->directory_key,
                                                ctx->directory_generation);
         if (keys != NULL) {
             return keys;
         }
 
         if (ngx_auth_httpsig_keys_cache_put(mcf->local_keys,
-                                            &ctx->directory_host, &ctx->jwks,
+                                            &ctx->directory_key, &ctx->jwks,
                                             ctx->directory_generation,
                                             r->connection->log, &keys)
             == NGX_OK)
@@ -2705,7 +2730,7 @@ ngx_http_auth_httpsig_check_nonce(ngx_http_request_t *r,
         return verdict->result;
     }
 
-    if (ngx_auth_httpsig_nonce_store_key(r->pool, &sig->agent_host,
+    if (ngx_auth_httpsig_nonce_store_key(r->pool, &sig->agent_url,
                                          &sig->keyid, &sig->nonce, &key)
         != NGX_OK)
     {
@@ -2902,6 +2927,7 @@ ngx_http_auth_httpsig_evaluate(ngx_http_request_t *r,
     if (result == NGX_AUTH_HTTPSIG_RESULT_OK) {
         ctx->keyid = sig.keyid;
         ctx->agent = sig.agent_host;
+        ctx->agent_url = sig.agent_url;
     }
 
     return NGX_OK;
@@ -3137,6 +3163,41 @@ ngx_http_auth_httpsig_variable_directory_host(ngx_http_request_t *r,
 
     return ngx_http_auth_httpsig_variable_set(v, ctx->directory_host.data,
                                               ctx->directory_host.len);
+}
+
+
+static ngx_int_t
+ngx_http_auth_httpsig_variable_directory_path(ngx_http_request_t *r,
+    ngx_http_variable_value_t *v, uintptr_t data)
+{
+    ngx_http_auth_httpsig_ctx_t *ctx;
+
+    ctx = ngx_http_get_module_ctx(r->main, ngx_http_auth_httpsig_module);
+
+    if (ctx == NULL || ctx->directory_path.len == 0) {
+        return ngx_http_auth_httpsig_variable_unset(v);
+    }
+
+    return ngx_http_auth_httpsig_variable_set(v, ctx->directory_path.data,
+                                              ctx->directory_path.len);
+}
+
+
+static ngx_int_t
+ngx_http_auth_httpsig_variable_agent_url(ngx_http_request_t *r,
+    ngx_http_variable_value_t *v, uintptr_t data)
+{
+    ngx_http_auth_httpsig_ctx_t *ctx;
+
+    if (ngx_http_auth_httpsig_evaluate(r, &ctx) != NGX_OK || ctx == NULL
+        || ctx->result != NGX_AUTH_HTTPSIG_RESULT_OK
+        || ctx->agent_url.len == 0)
+    {
+        return ngx_http_auth_httpsig_variable_unset(v);
+    }
+
+    return ngx_http_auth_httpsig_variable_set(v, ctx->agent_url.data,
+                                              ctx->agent_url.len);
 }
 
 

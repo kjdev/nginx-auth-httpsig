@@ -106,16 +106,16 @@ ngx_int_t ngx_auth_httpsig_nonce_store_init_zone(ngx_shm_zone_t *shm_zone,
 
 /*
  * Builds the replay-detection store key for a verified signature:
- * `agent_host`, `keyid` and `nonce` joined with NUL separators behind
+ * `agent_url`, `keyid` and `nonce` joined with NUL separators behind
  * the fixed namespace prefix. A NUL byte cannot appear in any of the
- * three (agent_host is a URI authority; keyid/nonce are Structured
+ * three (agent_url is a normalized URL; keyid/nonce are Structured
  * Fields sf-string values), so this join is unambiguous -- plain
  * concatenation could not tell ("a", "bc") apart from ("ab", "c").
  * `key` is allocated from `pool`. Shared by both the Redis and SHM
  * backends so the format is defined once.
  */
 ngx_int_t ngx_auth_httpsig_nonce_store_key(ngx_pool_t *pool,
-    const ngx_str_t *agent_host, const ngx_str_t *keyid,
+    const ngx_str_t *agent_url, const ngx_str_t *keyid,
     const ngx_str_t *nonce, ngx_str_t *key);
 
 /*

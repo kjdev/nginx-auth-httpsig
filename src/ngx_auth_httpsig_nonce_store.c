@@ -308,19 +308,19 @@ ngx_auth_httpsig_nonce_store_shm_check(
 
 ngx_int_t
 ngx_auth_httpsig_nonce_store_key(ngx_pool_t *pool,
-    const ngx_str_t *agent_host, const ngx_str_t *keyid,
+    const ngx_str_t *agent_url, const ngx_str_t *keyid,
     const ngx_str_t *nonce, ngx_str_t *key)
 {
     u_char *p;
 
-    if (pool == NULL || agent_host == NULL || keyid == NULL || nonce == NULL
+    if (pool == NULL || agent_url == NULL || keyid == NULL || nonce == NULL
         || key == NULL)
     {
         return NGX_ERROR;
     }
 
     key->len = NGX_AUTH_HTTPSIG_NONCE_KEY_PREFIX_LEN
-               + agent_host->len + 1 + keyid->len + 1 + nonce->len;
+               + agent_url->len + 1 + keyid->len + 1 + nonce->len;
 
     key->data = ngx_pnalloc(pool, key->len);
     if (key->data == NULL) {
@@ -329,7 +329,7 @@ ngx_auth_httpsig_nonce_store_key(ngx_pool_t *pool,
 
     p = ngx_cpymem(key->data, NGX_AUTH_HTTPSIG_NONCE_KEY_PREFIX,
                    NGX_AUTH_HTTPSIG_NONCE_KEY_PREFIX_LEN);
-    p = ngx_cpymem(p, agent_host->data, agent_host->len);
+    p = ngx_cpymem(p, agent_url->data, agent_url->len);
     *p++ = '\0';
     p = ngx_cpymem(p, keyid->data, keyid->len);
     *p++ = '\0';
