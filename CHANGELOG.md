@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 
 ## [Unreleased]
 
+### Added
+
+- The key directory is fetched from the URL a `Signature-Agent` member names: an origin-only value is completed to the well-known path, any other path is fetched as sent; a member with a query, a path over 1024 bytes or one with unsafe characters is not fetched
+- `$httpsig_directory_path`: the request target of that fetch, for the internal fetch location's `proxy_pass`
+- `$httpsig_agent_url`: the normalized key-directory URL of the verified signer
+- `auth_httpsig_agent_allow` accepts a path prefix (`host[:port]/prefix`)
+- `auth_httpsig_agent_legacy_type`: accepts the older `type=directory` member (default `off`)
+- `auth_httpsig_accept_signature`: sends `Accept-Signature` with a `403` (default `on`), including a `403` rewritten by `error_page`
+- `auth_httpsig_agent_path_max_entries`: caps the key-cache entries created by path-scoped `Signature-Agent` URLs (default `64`)
+
+### Changed
+
+- **Breaking:** the internal fetch location must use `proxy_pass https://$httpsig_directory_host$httpsig_directory_path;`; a hard-coded well-known path fetches the wrong document for a custom-path member
+- **Breaking:** an `auth_httpsig_agent_allow` entry without a path prefix allows only the well-known path; a directory at another path needs `host/prefix`
+- **Breaking:** a `Signature-Agent` member carrying parameters is ignored by default, as the protocol requires; `type=directory` needs `auth_httpsig_agent_legacy_type on`
+- **Breaking:** the key cache and the nonce store are keyed by the normalized directory URL instead of the host; Redis nonce records written by earlier versions are not matched, and the shared-memory key cache is refetched after an upgrade
+- `$httpsig_agent` is set only for a directory at the well-known path; use `$httpsig_agent_url` for any other path
+
+### Known limitations
+
+- A failed directory fetch is retried after `auth_httpsig_key_cache_min_ttl`; a value above 300 seconds exceeds the 5 minute negative-cache bound the protocol recommends
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
