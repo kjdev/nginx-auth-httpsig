@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 #### Enforcement
@@ -31,6 +33,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 
 - Replay prevention only covers signatures that carry a `nonce`; the `web-bot-auth` profile treats `nonce` as optional, so a signer can omit it and bypass replay checking entirely — this cannot be forced from this module's configuration
 - The `shm` nonce store never evicts a live entry; while its zone is full of live entries, every new signed request fails open until some of them expire
+- The `redis` nonce store connects in plaintext and cannot authenticate (no `AUTH` / ACL user, no TLS); against a Redis that requires a password every check fails with `NOAUTH`, so replay prevention is effectively disabled (fail-open) until the connection is made reachable without a password, e.g. a trusted private network or a local TLS-terminating proxy
+- The nonce store key does not include `@authority`; with a Redis shared across sites, or several virtual hosts in one instance, the same `keyid` and `nonce` sent to different sites is treated as a replay
 
 ### Dependencies
 
