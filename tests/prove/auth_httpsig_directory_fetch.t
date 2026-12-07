@@ -766,7 +766,7 @@ $HttpConfig .= <<'_EOC_';
 
         access_log  $TEST_NGINX_SERVROOT/logs/error.log  directory_fetch;
 
-        location ~ ^(/\.well-known/http-message-signatures-directory|/keys/[ab]\.json)$ {
+        location ~ ^(/\.well-known/http-message-signatures-directory|/keys/[abc]\.json)$ {
             default_type  application/http-message-signatures-directory+json;
             return 200 '{"keys":[{"kty":"OKP","crv":"Ed25519","x":"xCpJVzjaTB6A8s8QGZO8OuhOsE7XVdsUw82inWca4f0","kid":"PdxXhn7dNHVGUgmgckoHmbcG9hsWAnqedH8vCuwIxMA"}]}';
         }
@@ -802,6 +802,9 @@ our $CustomPathConfig = <<'_EOC_';
         proxy_pass  https://$httpsig_directory_host$httpsig_directory_path;
     }
 _EOC_
+
+our $LegacyTypeConfig = $CustomPathConfig;
+$LegacyTypeConfig =~ s/(auth_httpsig_mode\s+observe;)/$1\n    auth_httpsig_agent_legacy_type      on;/;
 
 # $agent is either a bare host (legacy behavior: one line, quoted
 # sf-string form, e.g. "127.0.0.1:18443") or an arrayref of raw
@@ -1502,4 +1505,21 @@ GET /t
 --- response_body chomp
 verified: error:agent_not_allowed agent: url:
 --- no_error_log
+18467 GET /keys/c.json
+
+
+
+=== TEST 42: a type=directory member is fetched when auth_httpsig_agent_legacy_type is on
+--- http_config eval: $::HttpConfig
+--- config eval: $::LegacyTypeConfig
+--- more_headers eval
+use HttpSig;
+main::sign_headers(['sig1="https://127.0.0.1:18467/keys/c.json";type=directory'])
+--- request
+GET /t
+--- error_code: 200
+--- response_body chomp
+verified:1 error: agent: url:https://127.0.0.1:18467/keys/c.json
+--- grep_error_log eval: qr/18467 GET \/keys\/c\.json\S*/
+--- grep_error_log_out
 18467 GET /keys/c.json
