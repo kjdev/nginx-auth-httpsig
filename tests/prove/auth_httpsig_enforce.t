@@ -383,3 +383,82 @@ my ($input, $sig) = sign(
 --- request
 GET /t
 --- error_code: 200
+
+
+
+=== TEST 10: a 403 for a missing signature carries Accept-Signature
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+--- config
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+--- request
+GET /t
+--- error_code: 403
+--- response_headers
+Accept-Signature: sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;tag="web-bot-auth"
+
+
+
+=== TEST 11: Accept-Signature can be turned off
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+--- config
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        auth_httpsig_accept_signature off;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+--- request
+GET /t
+--- error_code: 403
+--- response_headers
+Accept-Signature:
+
+
+
+=== TEST 12: a non-403 denial does not carry Accept-Signature
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+--- config
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        auth_httpsig_status_missing 418;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+--- request
+GET /t
+--- error_code: 418
+--- response_headers
+Accept-Signature:
+
+
+
+=== TEST 13: a 403 rewritten by error_page still carries Accept-Signature
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+--- config
+    error_page 403 /denied;
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+    location = /denied {
+        internal;
+        return 403 "denied\n";
+    }
+--- request
+GET /t
+--- error_code: 403
+--- response_headers
+Accept-Signature: sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;tag="web-bot-auth"
