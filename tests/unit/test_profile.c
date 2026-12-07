@@ -756,6 +756,316 @@ TEST(profile_agent_host_dictionary_inner_list_member_is_skipped){
 }
 
 
+TEST(agent_url_normalize_lowercases_scheme_and_host){
+    ngx_str_t in, got;
+
+    in = str("HTTPS://Bot.Example.COM/Path");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/Path");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_empty_path_becomes_slash){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_drops_default_port){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com:443/jwks");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/jwks");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_keeps_non_default_port){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com:8443/jwks");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com:8443/jwks");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_strips_port_leading_zeros){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com:08443/");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com:8443/");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_drops_userinfo){
+    ngx_str_t in, got;
+
+    in = str("https://u:p@bot.example.com/k");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/k");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_drops_query_and_fragment){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/k?a=1#f");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/k");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_query_without_path){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com?a=1");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_decodes_unreserved_escapes){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/%7Ea%2Db");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/~a-b");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_uppercases_escape_hex){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a%2fb%3a");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/a%2Fb%3A");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_removes_dot_segments){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a/./b/../c");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/a/c");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_removes_encoded_dot_segments){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a/%2e%2E/c");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/c");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_trailing_dot_segment_keeps_slash){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a/b/..");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/a/");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_dotdot_above_root_clamps){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/../../a");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/a");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_keeps_empty_segments){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a//b");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://bot.example.com/a//b");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_keeps_bracketed_ipv6){
+    ngx_str_t in, got;
+
+    in = str("https://[2001:DB8::1]:443/k");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+    ASSERT_STR_EQ(got, "https://[2001:db8::1]/k");
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_http){
+    ngx_str_t in, got;
+
+    in = str("http://bot.example.com/");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_bad_escape){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a%zz");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_truncated_escape){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com/a%2");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_oversized_port){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com:65536/");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_zero_port){
+    ngx_str_t in, got;
+
+    in = str("https://bot.example.com:0/");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_rejects_empty_host){
+    ngx_str_t in, got;
+
+    in = str("https:///a");
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_agent_url_normalize(pool, &in, &got));
+
+    return 0;
+}
+
+
+TEST(agent_url_normalize_equivalent_forms_match){
+    ngx_str_t a, b, na, nb;
+
+    a = str("HTTPS://Bot.Example.com:443/a/./b%7e");
+    b = str("https://bot.example.com/a/b~?x=1");
+
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &a, &na));
+    ASSERT_EQ_INT(NGX_OK, ngx_auth_httpsig_agent_url_normalize(pool, &b, &nb));
+    ASSERT_EQ_INT(na.len, nb.len);
+    ASSERT_EQ_INT(0, ngx_memcmp(na.data, nb.data, na.len));
+
+    return 0;
+}
+
+
+TEST(profile_agent_identity_uses_selected_entry){
+    ngx_array_t *raws;
+    ngx_str_t id, label;
+
+    raws = lines(pool,
+                 "a=\"https://a.example/x\", b=\"https://B.example:443/y\"",
+                 NULL);
+    label = str("b");
+
+    ngx_auth_httpsig_profile_agent_identity(pool, raws, &label, 0, &id);
+
+    ASSERT_STR_EQ(id, "https://b.example/y");
+
+    return 0;
+}
+
+
+TEST(profile_agent_identity_empty_when_no_usable_entry){
+    ngx_array_t *raws;
+    ngx_str_t id;
+
+    raws = lines(pool, "a=\"https://a.example/x\";type=jwks_uri", NULL);
+
+    ngx_auth_httpsig_profile_agent_identity(pool, raws, NULL, 0, &id);
+
+    ASSERT_EQ_INT(0, id.len);
+
+    return 0;
+}
+
+
 TEST(profile_select_label_picks_first_tagged_entry){
     ngx_auth_httpsig_profile_t profile;
     ngx_array_t *raws;
@@ -1309,6 +1619,31 @@ TEST_SUITE(profile){
     RUN(profile_agent_host_dictionary_type_not_token_is_ignored);
     RUN(profile_agent_host_dictionary_lines_not_joined);
     RUN(profile_agent_host_dictionary_inner_list_member_is_skipped);
+    RUN(agent_url_normalize_lowercases_scheme_and_host);
+    RUN(agent_url_normalize_empty_path_becomes_slash);
+    RUN(agent_url_normalize_drops_default_port);
+    RUN(agent_url_normalize_keeps_non_default_port);
+    RUN(agent_url_normalize_strips_port_leading_zeros);
+    RUN(agent_url_normalize_drops_userinfo);
+    RUN(agent_url_normalize_drops_query_and_fragment);
+    RUN(agent_url_normalize_query_without_path);
+    RUN(agent_url_normalize_decodes_unreserved_escapes);
+    RUN(agent_url_normalize_uppercases_escape_hex);
+    RUN(agent_url_normalize_removes_dot_segments);
+    RUN(agent_url_normalize_removes_encoded_dot_segments);
+    RUN(agent_url_normalize_trailing_dot_segment_keeps_slash);
+    RUN(agent_url_normalize_dotdot_above_root_clamps);
+    RUN(agent_url_normalize_keeps_empty_segments);
+    RUN(agent_url_normalize_keeps_bracketed_ipv6);
+    RUN(agent_url_normalize_rejects_http);
+    RUN(agent_url_normalize_rejects_bad_escape);
+    RUN(agent_url_normalize_rejects_truncated_escape);
+    RUN(agent_url_normalize_rejects_oversized_port);
+    RUN(agent_url_normalize_rejects_zero_port);
+    RUN(agent_url_normalize_rejects_empty_host);
+    RUN(agent_url_normalize_equivalent_forms_match);
+    RUN(profile_agent_identity_uses_selected_entry);
+    RUN(profile_agent_identity_empty_when_no_usable_entry);
     RUN(profile_select_label_picks_first_tagged_entry);
     RUN(profile_select_label_outputs_selected_entrys_keyid);
     RUN(profile_select_label_declines_on_tag_mismatch);
