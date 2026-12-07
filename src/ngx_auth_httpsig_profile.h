@@ -228,5 +228,31 @@ void ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
     const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
     ngx_str_t *out);
 
+/*
+ * Normalizes an https URL into the identifier form used for a
+ * Signature-Agent identity: lowercase scheme and host, no userinfo, no
+ * default port, empty path as "/", RFC 3986 6.2.2 path normalization
+ * (case of escapes, decoded unreserved characters, dot-segments), and
+ * no query or fragment. Two values naming the same URL normalize to the
+ * same octets.
+ *
+ * Return value:
+ *   NGX_OK        `*out` holds the normalized URL.
+ *   NGX_DECLINED  not a usable https URL (or a malformed escape / port).
+ *   NGX_ERROR     a required argument is NULL, or allocation failed.
+ */
+ngx_int_t ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool,
+    const ngx_str_t *url, ngx_str_t *out);
+
+/*
+ * Resolves a Signature-Agent field (see
+ * ngx_auth_httpsig_profile_agent_host() for `raws` / `label` /
+ * `legacy_type`) to its normalized URL, leaving `out` empty when none
+ * is usable.
+ */
+void ngx_auth_httpsig_profile_agent_identity(ngx_pool_t *pool,
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out);
+
 
 #endif /* NGX_AUTH_HTTPSIG_PROFILE_H */

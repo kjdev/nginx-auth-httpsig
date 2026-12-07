@@ -1034,3 +1034,265 @@ ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
     ngx_auth_httpsig_profile_agent_copy(pool, host_start, authority_end,
                                         out);
 }
+
+
+
+static ngx_int_t
+ngx_auth_httpsig_agent_hex_value(u_char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+
+    return -1;
+}
+
+
+static ngx_flag_t
+ngx_auth_httpsig_agent_unreserved(u_char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+           || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_'
+           || c == '~';
+}
+
+
+/*
+ * Normalizes `path` per RFC 3986 6.2.2: percent-encoded unreserved
+ * characters are decoded, other escapes get uppercase hex, and
+ * dot-segments are removed (5.2.4). Decoding runs first so "%2e%2e" is
+ * seen as "..". `out` must hold at least `len` + 1 bytes; the result
+ * never outgrows the input. Returns the result length, or
+ * (size_t) -1 on a malformed escape.
+ */
+static size_t
+ngx_auth_httpsig_agent_normalize_path(ngx_pool_t *pool, const u_char *path,
+    size_t len, u_char *out)
+{
+    static const u_char hex[] = "0123456789ABCDEF";
+    u_char *dec, *d, *w, *seg;
+    const u_char *end;
+    size_t i, seg_len;
+    ngx_int_t hi, lo;
+    u_char c;
+
+    dec = ngx_pnalloc(pool, len + 1);
+    if (dec == NULL) {
+        return (size_t) -1;
+    }
+
+    d = dec;
+
+    for (i = 0; i < len; i++) {
+        c = path[i];
+
+        if (c != '%') {
+            *d++ = c;
+            continue;
+        }
+
+        if (len - i < 3) {
+            return (size_t) -1;
+        }
+
+        hi = ngx_auth_httpsig_agent_hex_value(path[i + 1]);
+        lo = ngx_auth_httpsig_agent_hex_value(path[i + 2]);
+
+        if (hi < 0 || lo < 0) {
+            return (size_t) -1;
+        }
+
+        c = (u_char) ((hi << 4) | lo);
+
+        if (ngx_auth_httpsig_agent_unreserved(c)) {
+            *d++ = c;
+
+        } else {
+            *d++ = '%';
+            *d++ = hex[c >> 4];
+            *d++ = hex[c & 0x0f];
+        }
+
+        i += 2;
+    }
+
+    end = d;
+    d = dec;
+    w = out;
+
+    while (d < end) {
+        /* d is at the '/' that opens the next segment */
+        seg = d + 1;
+        d = seg;
+
+        while (d < end && *d != '/') {
+            d++;
+        }
+
+        seg_len = (size_t) (d - seg);
+
+        if (seg_len == 1 && seg[0] == '.') {
+            if (d == end) {
+                *w++ = '/';
+            }
+
+            continue;
+        }
+
+        if (seg_len == 2 && seg[0] == '.' && seg[1] == '.') {
+            if (w > out) {
+                do {
+                    w--;
+                } while (w > out && *w != '/');
+            }
+
+            if (d == end) {
+                *w++ = '/';
+            }
+
+            continue;
+        }
+
+        *w++ = '/';
+        w = ngx_cpymem(w, seg, seg_len);
+    }
+
+    if (w == out) {
+        *w++ = '/';
+    }
+
+    return (size_t) (w - out);
+}
+
+
+/*
+ * Normalizes an https URL to the form used as an agent identity: scheme
+ * and host lowercased, userinfo and default port (443) removed, empty
+ * path made "/", path normalized (RFC 3986 6.2.2 / 6.2.3), query and
+ * fragment dropped from the identifier.
+ *
+ * Returns NGX_OK with `out` set, NGX_DECLINED for a value that is not a
+ * usable https URL (including a malformed percent escape or a port
+ * above 65535), NGX_ERROR on allocation failure.
+ */
+ngx_int_t
+ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool, const ngx_str_t *url,
+    ngx_str_t *out)
+{
+    u_char *host_start, *host_end, *authority_end, *path_start, *path_end;
+    u_char *end, *p, *buf;
+    size_t path_len, norm_len;
+    ngx_uint_t port;
+
+    if (pool == NULL || url == NULL || out == NULL) {
+        return NGX_ERROR;
+    }
+
+    if (ngx_auth_httpsig_profile_agent_bounds(url, &host_start, &host_end,
+                                              &authority_end)
+        != NGX_OK)
+    {
+        return NGX_DECLINED;
+    }
+
+    port = 443;
+
+    if (host_end < authority_end) {
+        port = 0;
+
+        for (p = host_end + 1; p < authority_end; p++) {
+            port = port * 10 + (ngx_uint_t) (*p - '0');
+
+            if (port > 65535) {
+                return NGX_DECLINED;
+            }
+        }
+
+        if (port == 0) {
+            return NGX_DECLINED;
+        }
+    }
+
+    end = url->data + url->len;
+    path_start = authority_end;
+    path_end = path_start;
+
+    while (path_end < end && *path_end != '?' && *path_end != '#') {
+        path_end++;
+    }
+
+    path_len = (size_t) (path_end - path_start);
+
+    /* "https://" + host + ":65535" + path (never longer than its input) */
+    buf = ngx_pnalloc(pool, 8 + (size_t) (host_end - host_start) + 6
+                            + path_len + 1);
+    if (buf == NULL) {
+        return NGX_ERROR;
+    }
+
+    p = ngx_cpymem(buf, "https://", 8);
+    ngx_strlow(p, host_start, (size_t) (host_end - host_start));
+    p += host_end - host_start;
+
+    if (port != 443) {
+        /* rendered by hand: the unit-test nginx shim has no "%ui" */
+        u_char digits[5];
+        size_t n;
+
+        for (n = 0; port > 0; port /= 10) {
+            digits[n++] = (u_char) ('0' + port % 10);
+        }
+
+        *p++ = ':';
+
+        while (n > 0) {
+            *p++ = digits[--n];
+        }
+    }
+
+    norm_len = ngx_auth_httpsig_agent_normalize_path(pool, path_start,
+                                                     path_len, p);
+    if (norm_len == (size_t) -1) {
+        return NGX_DECLINED;
+    }
+
+    p += norm_len;
+
+    out->data = buf;
+    out->len = (size_t) (p - buf);
+
+    return NGX_OK;
+}
+
+
+void
+ngx_auth_httpsig_profile_agent_identity(ngx_pool_t *pool,
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out)
+{
+    ngx_str_t url;
+
+    out->len = 0;
+    out->data = NULL;
+
+    if (raws == NULL
+        || ngx_auth_httpsig_profile_agent_url(pool, raws, label, legacy_type,
+                                              &url)
+        != NGX_OK)
+    {
+        return;
+    }
+
+    if (ngx_auth_httpsig_agent_url_normalize(pool, &url, out) != NGX_OK) {
+        out->len = 0;
+        out->data = NULL;
+    }
+}
