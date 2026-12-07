@@ -1331,12 +1331,24 @@ ngx_auth_httpsig_agent_path_ok(const u_char *path, size_t path_len,
     end = path + path_len;
 
     for (p = path; p < end; p++) {
-        if (*p <= ' ' || *p >= 0x7f || *p == '\\') {
+        if (*p <= ' ' || *p >= 0x7f || *p == '\\' || *p == ';') {
             return 0;
         }
 
-        if (*p == '%' && end - p >= 3 && p[1] == '2'
-            && (p[2] == 'e' || p[2] == 'E' || p[2] == 'f' || p[2] == 'F'))
+        /* an escaped control character (%00-%1f, %7f) */
+        if (*p == '%' && end - p >= 3
+            && ((p[1] == '0') || (p[1] == '1')
+                || (p[1] == '7' && (p[2] == 'f' || p[2] == 'F'))))
+        {
+            return 0;
+        }
+
+        /* an escaped dot, slash or percent (%2e, %2f, %25), or an
+         * escaped backslash (%5c) */
+        if (*p == '%' && end - p >= 3
+            && ((p[1] == '2' && (p[2] == 'e' || p[2] == 'E' || p[2] == 'f'
+                                 || p[2] == 'F' || p[2] == '5'))
+                || (p[1] == '5' && (p[2] == 'c' || p[2] == 'C'))))
         {
             return 0;
         }
@@ -1448,6 +1460,7 @@ ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
             return rc;
         }
 
+        target->cache_key = target->url;
         target->well_known = 1;
         return NGX_OK;
     }
@@ -1474,6 +1487,21 @@ ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
         return rc;
     }
 
+    if (query_len > 0) {
+        target->cache_key.len = target->url.len + query_len;
+        target->cache_key.data = ngx_pnalloc(pool, target->cache_key.len);
+        if (target->cache_key.data == NULL) {
+            return NGX_ERROR;
+        }
+
+        p = ngx_cpymem(target->cache_key.data, target->url.data,
+                       target->url.len);
+        ngx_memcpy(p, query, query_len);
+
+    } else {
+        target->cache_key = target->url;
+    }
+
     {
         ngx_str_t wk;
 
@@ -1482,7 +1510,7 @@ ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
             return rc;
         }
 
-        target->well_known = wk.len == target->url.len
+        target->well_known = query_len == 0 && wk.len == target->url.len
                              && ngx_memcmp(wk.data, target->url.data,
                                            wk.len) == 0;
     }

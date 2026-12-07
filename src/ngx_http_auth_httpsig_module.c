@@ -183,7 +183,10 @@ typedef struct {
 
 
 static ngx_int_t ngx_http_auth_httpsig_add_variables(ngx_conf_t *cf);
+static ngx_http_output_header_filter_pt ngx_http_auth_httpsig_next_header_filter;
+
 static ngx_int_t ngx_http_auth_httpsig_init(ngx_conf_t *cf);
+static ngx_int_t ngx_http_auth_httpsig_header_filter(ngx_http_request_t *r);
 static ngx_int_t ngx_http_auth_httpsig_init_process(ngx_cycle_t *cycle);
 #if (NGX_HAVE_AUTH_HTTPSIG_NONCE_REDIS)
 static void ngx_http_auth_httpsig_exit_process(ngx_cycle_t *cycle);
@@ -237,6 +240,10 @@ static ngx_int_t ngx_http_auth_httpsig_variable_error(
 static ngx_int_t ngx_http_auth_httpsig_access_handler(
     ngx_http_request_t *r);
 static void ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r);
+static void ngx_http_auth_httpsig_accept_signature_marker(void *data);
+static ngx_flag_t ngx_http_auth_httpsig_accept_signature_pending(
+    ngx_http_request_t *r);
+static void ngx_http_auth_httpsig_accept_signature_mark(ngx_http_request_t *r);
 static ngx_uint_t ngx_http_auth_httpsig_deny_code(ngx_http_request_t *r,
     ngx_uint_t code);
 static ngx_int_t ngx_http_auth_httpsig_directory_handler(
@@ -600,6 +607,9 @@ static ngx_int_t
 ngx_http_auth_httpsig_init(ngx_conf_t *cf)
 {
     ngx_http_auth_httpsig_main_conf_t *mcf;
+
+    ngx_http_auth_httpsig_next_header_filter = ngx_http_top_header_filter;
+    ngx_http_top_header_filter = ngx_http_auth_httpsig_header_filter;
 
     mcf = ngx_http_conf_get_module_main_conf(cf, ngx_http_auth_httpsig_module);
 
@@ -2173,7 +2183,7 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
 
     ctx->directory_host = host;
     ctx->directory_path = target.path;
-    ctx->directory_key = target.url;
+    ctx->directory_key = target.cache_key;
 
     mcf = ngx_http_get_module_main_conf(r, ngx_http_auth_httpsig_module);
     cache = mcf->shm_zone->data;
@@ -2282,7 +2292,7 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     cln_data = cln->data;
     cln_data->ctx = ctx;
     cln_data->cache = cache;
-    cln_data->host = target.url;
+    cln_data->host = target.cache_key;
     cln_data->retry_ttl = retry_ttl;
 
     ps = ngx_palloc(r->pool, sizeof(ngx_http_post_subrequest_t));
@@ -3002,6 +3012,63 @@ ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r)
 
 
 /*
+ * The pending flag lives on r->pool, not in the module ctx: an
+ * error_page internal redirect zeroes r->ctx but keeps the pool, and the
+ * rewritten 403 is exactly the response that must carry the hint. A
+ * cleanup entry with a dedicated handler serves as the marker.
+ */
+static void
+ngx_http_auth_httpsig_accept_signature_marker(void *data)
+{
+}
+
+
+static ngx_flag_t
+ngx_http_auth_httpsig_accept_signature_pending(ngx_http_request_t *r)
+{
+    ngx_pool_cleanup_t *cln;
+
+    for (cln = r->pool->cleanup; cln != NULL; cln = cln->next) {
+        if (cln->handler == ngx_http_auth_httpsig_accept_signature_marker) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+
+static void
+ngx_http_auth_httpsig_accept_signature_mark(ngx_http_request_t *r)
+{
+    ngx_pool_cleanup_t *cln;
+
+    if (ngx_http_auth_httpsig_accept_signature_pending(r)) {
+        return;
+    }
+
+    /* Losing the marker only loses the hint. */
+    cln = ngx_pool_cleanup_add(r->pool, 0);
+    if (cln != NULL) {
+        cln->handler = ngx_http_auth_httpsig_accept_signature_marker;
+    }
+}
+
+
+static ngx_int_t
+ngx_http_auth_httpsig_header_filter(ngx_http_request_t *r)
+{
+    if (r->headers_out.status == NGX_HTTP_FORBIDDEN
+        && ngx_http_auth_httpsig_accept_signature_pending(r))
+    {
+        ngx_http_auth_httpsig_add_accept_signature(r);
+    }
+
+    return ngx_http_auth_httpsig_next_header_filter(r);
+}
+
+
+/*
  * Clamp: with "satisfy any", ngx_http_core_access_phase()
  * only feeds 403/401 back into its OR aggregation -- any other code
  * finalizes the request immediately, bypassing "satisfy" entirely.
@@ -3016,7 +3083,6 @@ static ngx_uint_t
 ngx_http_auth_httpsig_deny_code(ngx_http_request_t *r, ngx_uint_t code)
 {
     ngx_http_core_loc_conf_t *clcf;
-
     clcf = ngx_http_get_module_loc_conf(r, ngx_http_core_module);
 
     if (clcf->satisfy == NGX_HTTP_SATISFY_ANY
@@ -3027,7 +3093,10 @@ ngx_http_auth_httpsig_deny_code(ngx_http_request_t *r, ngx_uint_t code)
     }
 
     if (code == NGX_HTTP_FORBIDDEN) {
-        ngx_http_auth_httpsig_add_accept_signature(r);
+        /* Deferred to the header filter: with "satisfy any" another access
+         * module may still allow the request, and a 200 must not carry
+         * the hint. */
+        ngx_http_auth_httpsig_accept_signature_mark(r);
     }
 
     return code;

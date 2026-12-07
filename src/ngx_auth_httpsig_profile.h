@@ -269,7 +269,10 @@ typedef struct {
     ngx_str_t   authority;   /* lowercased host[:port] */
     ngx_str_t   path;        /* request target to fetch: path[?query] */
     ngx_str_t   url;         /* normalized URL of the directory fetched
-                              * (no query); the identity and cache key */
+                              * (no query); the identity */
+    ngx_str_t   cache_key;   /* url plus the query, so a directory
+                              * fetched with a query never shares an
+                              * entry with the plain URL */
     ngx_flag_t  well_known;  /* the directory is at the well-known path,
                               * so it names the domain */
 } ngx_auth_httpsig_agent_target_t;
