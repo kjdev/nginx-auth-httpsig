@@ -226,20 +226,94 @@ ngx_auth_httpsig_directory_is_port_suffix(const u_char *p, size_t len)
 
 
 ngx_flag_t
+ngx_auth_httpsig_directory_prefix_ok(const ngx_str_t *prefix)
+{
+    size_t i, seg;
+
+    if (prefix == NULL || prefix->len == 0 || prefix->data[0] != '/') {
+        return 0;
+    }
+
+    for (i = 0; i < prefix->len; i++) {
+        u_char c = prefix->data[i];
+
+        if (c <= ' ' || c >= 0x7f || c == '%' || c == '?' || c == '#'
+            || c == '\\')
+        {
+            return 0;
+        }
+    }
+
+    for (i = 1; i <= prefix->len; ) {
+        seg = i;
+
+        while (i < prefix->len && prefix->data[i] != '/') {
+            i++;
+        }
+
+        if ((i - seg == 1 && prefix->data[seg] == '.')
+            || (i - seg == 2 && prefix->data[seg] == '.'
+                && prefix->data[seg + 1] == '.'))
+        {
+            return 0;
+        }
+
+        i++;
+    }
+
+    return 1;
+}
+
+
+ngx_flag_t
 ngx_auth_httpsig_directory_allowed(const ngx_array_t *allow,
-    const ngx_str_t *host)
+    const ngx_str_t *host, const ngx_str_t *path, ngx_flag_t well_known)
 {
     ngx_str_t *entries;
     ngx_uint_t i;
+    size_t j, host_len;
+    u_char *e;
 
-    if (allow == NULL || allow->nelts == 0 || host == NULL) {
+    if (allow == NULL || allow->nelts == 0 || host == NULL || path == NULL) {
         return 0;
+    }
+
+    for (j = 0; j < path->len; j++) {
+        if (path->data[j] == '?') {
+            return 0;
+        }
     }
 
     entries = allow->elts;
 
     for (i = 0; i < allow->nelts; i++) {
-        if (ngx_auth_httpsig_str_eq(&entries[i], host)) {
+        e = entries[i].data;
+
+        for (host_len = 0; host_len < entries[i].len; host_len++) {
+            if (e[host_len] == '/') {
+                break;
+            }
+        }
+
+        if (host_len != host->len || ngx_memcmp(e, host->data, host_len) != 0) {
+            continue;
+        }
+
+        if (host_len == entries[i].len) {
+            if (well_known) {
+                return 1;
+            }
+
+            continue;
+        }
+
+        e += host_len;
+        j = entries[i].len - host_len;
+
+        if (path->len >= j
+            && ngx_memcmp(path->data, e, j) == 0
+            && (path->len == j || e[j - 1] == '/' || path->data[j] == '/'))
+        {
             return 1;
         }
     }

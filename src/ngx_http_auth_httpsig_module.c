@@ -50,6 +50,7 @@ typedef struct {
     time_t       cache_min_ttl;
     time_t       cache_max_ttl;
     time_t       key_rotation_retry_ttl;
+    ngx_int_t    path_max_entries;
     ngx_flag_t   enabled;        /* derived at merge */
 } ngx_http_auth_httpsig_directory_conf_t;
 
@@ -453,6 +454,14 @@ static ngx_command_t ngx_http_auth_httpsig_commands[] = {
                directory.key_rotation_retry_ttl),
       NULL },
 
+    { ngx_string("auth_httpsig_agent_path_max_entries"),
+      NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
+      NGX_CONF_TAKE1,
+      ngx_conf_set_num_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_auth_httpsig_loc_conf_t, directory.path_max_entries),
+      NULL },
+
     { ngx_string("auth_httpsig_key_cache_zone"),
       NGX_HTTP_MAIN_CONF | NGX_CONF_TAKE1,
       ngx_http_auth_httpsig_set_key_cache_zone,
@@ -726,6 +735,7 @@ ngx_http_auth_httpsig_create_loc_conf(ngx_conf_t *cf)
     conf->directory.cache_min_ttl = NGX_CONF_UNSET;
     conf->directory.cache_max_ttl = NGX_CONF_UNSET;
     conf->directory.key_rotation_retry_ttl = NGX_CONF_UNSET;
+    conf->directory.path_max_entries = NGX_CONF_UNSET;
 
     return conf;
 }
@@ -828,6 +838,15 @@ ngx_http_auth_httpsig_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
                              prev->directory.cache_max_ttl, 3600);
     ngx_conf_merge_sec_value(conf->directory.key_rotation_retry_ttl,
                              prev->directory.key_rotation_retry_ttl, 300);
+    ngx_conf_merge_value(conf->directory.path_max_entries,
+                         prev->directory.path_max_entries, 64);
+
+    if (conf->directory.path_max_entries < 1) {
+        ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                           "auth_httpsig: \"auth_httpsig_agent_path_max_entries\" "
+                           "must be at least 1");
+        return NGX_CONF_ERROR;
+    }
 
     conf->directory.enabled = (conf->directory.allow != NULL
                                && conf->directory.allow->nelts > 0
@@ -1211,6 +1230,7 @@ ngx_http_auth_httpsig_set_agent_allow(ngx_conf_t *cf,
     ngx_str_t *value, *entry, normalized;
     ngx_auth_httpsig_host_reason_t reason;
     ngx_uint_t i;
+    size_t j;
     ngx_flag_t is_off;
 
     value = cf->args->elts;
@@ -1256,7 +1276,26 @@ ngx_http_auth_httpsig_set_agent_allow(ngx_conf_t *cf,
     }
 
     for (i = 1; i < cf->args->nelts; i++) {
-        if (ngx_auth_httpsig_directory_normalize_host(cf->pool, &value[i],
+        ngx_str_t  hostpart, prefix;
+
+        hostpart = value[i];
+        ngx_str_null(&prefix);
+
+        for (j = 0; j < value[i].len; j++) {
+            if (value[i].data[j] == '/') {
+                if (j + 1 < value[i].len && value[i].data[j + 1] == '/') {
+                    /* "scheme://..." stays a host error */
+                    break;
+                }
+
+                hostpart.len = j;
+                prefix.data = value[i].data + j;
+                prefix.len = value[i].len - j;
+                break;
+            }
+        }
+
+        if (ngx_auth_httpsig_directory_normalize_host(cf->pool, &hostpart,
                                                       &normalized, &reason)
             != NGX_OK)
         {
@@ -1267,12 +1306,29 @@ ngx_http_auth_httpsig_set_agent_allow(ngx_conf_t *cf,
             return NGX_CONF_ERROR;
         }
 
+        if (prefix.len > 0
+            && !ngx_auth_httpsig_directory_prefix_ok(&prefix))
+        {
+            ngx_conf_log_error(NGX_LOG_EMERG, cf, 0,
+                               "auth_httpsig: invalid path prefix \"%V\" "
+                               "in \"auth_httpsig_agent_allow\"",
+                               &value[i]);
+            return NGX_CONF_ERROR;
+        }
+
         entry = ngx_array_push(lcf->directory.allow);
         if (entry == NULL) {
             return NGX_CONF_ERROR;
         }
 
-        *entry = normalized;
+        entry->len = normalized.len + prefix.len;
+        entry->data = ngx_pnalloc(cf->pool, entry->len);
+        if (entry->data == NULL) {
+            return NGX_CONF_ERROR;
+        }
+
+        ngx_memcpy(entry->data, normalized.data, normalized.len);
+        ngx_memcpy(entry->data + normalized.len, prefix.data, prefix.len);
     }
 
     mcf = ngx_http_conf_get_module_main_conf(cf, ngx_http_auth_httpsig_module);
@@ -2175,7 +2231,8 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
                                                      &host, &host_reason)
         != NGX_OK
         || !ngx_auth_httpsig_directory_allowed(lcf->directory.allow,
-                                               &host))
+                                               &host, &target.path,
+                                               target.well_known))
     {
         return ngx_http_auth_httpsig_directory_fail_open(ctx,
                                                          NGX_AUTH_HTTPSIG_FETCH_NOT_ALLOWED);
@@ -2188,10 +2245,17 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     mcf = ngx_http_get_module_main_conf(r, ngx_http_auth_httpsig_module);
     cache = mcf->shm_zone->data;
 
-    if (ngx_auth_httpsig_cache_lookup(cache, r->pool, &ctx->directory_key,
-                                      ngx_time(),
-                                      &jwks, &status,
-                                      &ctx->directory_generation)
+    /* A path-scoped URL is minted by the unauthenticated client, so the
+     * nodes it may create are capped; the well-known path is one key per
+     * allowed host and needs no cap. */
+    if (ngx_auth_httpsig_cache_lookup_limited(cache, r->pool,
+                                              &ctx->directory_key,
+                                              ngx_time(),
+                                              &jwks, &status,
+                                              &ctx->directory_generation,
+                                              target.well_known
+                                              ? 0
+                                              : (ngx_uint_t) lcf->directory.path_max_entries)
         != NGX_OK)
     {
         return ngx_http_auth_httpsig_directory_fail_open(ctx,

@@ -29,6 +29,9 @@ typedef struct {
                                     * behind it (unlike a per-node
                                     * counter, which restarts at 0 after
                                     * ngx_memzero() in alloc_node()). */
+    ngx_uint_t         limited_nodes; /* live nodes created under a
+                                       * max_limited quota; touched only
+                                       * under shpool->mutex */
 } ngx_auth_httpsig_cache_sh_t;
 
 typedef struct {
@@ -50,6 +53,7 @@ typedef struct {
                                     * successful store(); 0 means "never
                                     * stored" */
     unsigned           fetching:1;
+    unsigned           limited:1;  /* counted in sh->limited_nodes */
 } ngx_auth_httpsig_cache_node_t;
 
 typedef struct {
@@ -118,6 +122,18 @@ ngx_int_t ngx_auth_httpsig_cache_init_zone(ngx_shm_zone_t *shm_zone,
 ngx_int_t ngx_auth_httpsig_cache_lookup(ngx_auth_httpsig_cache_ctx_t *ctx,
     ngx_pool_t *pool, const ngx_str_t *host, time_t now, ngx_str_t *jwks,
     ngx_auth_httpsig_cache_status_t *status, ngx_uint_t *generation);
+
+/*
+ * Same as _lookup(), but a node created by this call is counted against
+ * `max_limited` (the number of such nodes the zone may hold at once). At
+ * the limit a miss reports NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE without
+ * creating a node, so keys an unauthenticated client can mint cannot
+ * crowd out the rest of the zone. Existing nodes are served regardless.
+ */
+ngx_int_t ngx_auth_httpsig_cache_lookup_limited(
+    ngx_auth_httpsig_cache_ctx_t *ctx, ngx_pool_t *pool, const ngx_str_t *host,
+    time_t now, ngx_str_t *jwks, ngx_auth_httpsig_cache_status_t *status,
+    ngx_uint_t *generation, ngx_uint_t max_limited);
 
 /*
  * Claims a rate-limited, out-of-band fetch right for `host` after

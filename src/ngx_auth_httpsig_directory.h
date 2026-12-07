@@ -101,15 +101,26 @@ void ngx_auth_httpsig_directory_hostname(const ngx_str_t *host,
     ngx_str_t *out);
 
 /*
- * Reports whether `host` (already normalized) exactly matches an entry
- * in `allow` (an ngx_array_t of normalized ngx_str_t, as produced by
- * the auth_httpsig_agent_allow directive). No wildcard, prefix,
- * or suffix matching -- exact match only, by design.
+ * Reports whether a path prefix of an allow-list entry is usable: it
+ * starts with "/" and carries no control character, space, "%", "?",
+ * "#", backslash, or "." / ".." segment.
+ */
+ngx_flag_t ngx_auth_httpsig_directory_prefix_ok(const ngx_str_t *prefix);
+
+/*
+ * Reports whether fetching `path` ("/path", as sent) from `host`
+ * (already normalized) is allowed by `allow` (an ngx_array_t of
+ * ngx_str_t, as produced by the auth_httpsig_agent_allow directive).
+ * An entry is a normalized host, optionally followed by a path prefix:
+ *   host         allows only the well-known path (`well_known` set)
+ *   host/prefix  allows `prefix` itself and anything below it
+ * A path carrying a query is never allowed. Exact host match only; no
+ * wildcard or suffix matching, by design.
  *
- * Returns 0 if `allow` is NULL or empty, or `host` is NULL.
+ * Returns 0 if `allow` is NULL or empty, or `host` / `path` is NULL.
  */
 ngx_flag_t ngx_auth_httpsig_directory_allowed(const ngx_array_t *allow,
-    const ngx_str_t *host);
+    const ngx_str_t *host, const ngx_str_t *path, ngx_flag_t well_known);
 
 /*
  * Derives the cache TTL for a fetched key-directory document from its

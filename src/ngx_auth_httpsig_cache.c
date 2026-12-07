@@ -23,7 +23,7 @@ static ngx_auth_httpsig_cache_node_t *ngx_auth_httpsig_cache_find_victim(
     ngx_rbtree_node_t *node, ngx_rbtree_node_t *sentinel, time_t now);
 static ngx_auth_httpsig_cache_node_t *ngx_auth_httpsig_cache_alloc_node(
     ngx_auth_httpsig_cache_ctx_t *ctx, const ngx_str_t *host, uint32_t hash,
-    time_t now);
+    time_t now, ngx_flag_t limited);
 static ngx_int_t ngx_auth_httpsig_cache_copy_jwks(ngx_pool_t *pool,
     const ngx_auth_httpsig_cache_node_t *cn, ngx_str_t *jwks,
     ngx_uint_t *generation);
@@ -65,6 +65,7 @@ ngx_auth_httpsig_cache_init_zone(ngx_shm_zone_t *shm_zone, void *data)
                     ngx_auth_httpsig_cache_rbtree_insert_value);
 
     ctx->sh->generation = 0;
+    ctx->sh->limited_nodes = 0;
 
     len = sizeof(" in auth_httpsig key cache zone \"\"")
           + shm_zone->shm.name.len;
@@ -195,7 +196,7 @@ ngx_auth_httpsig_cache_find_victim(ngx_rbtree_node_t *node,
  */
 static ngx_auth_httpsig_cache_node_t *
 ngx_auth_httpsig_cache_alloc_node(ngx_auth_httpsig_cache_ctx_t *ctx,
-    const ngx_str_t *host, uint32_t hash, time_t now)
+    const ngx_str_t *host, uint32_t hash, time_t now, ngx_flag_t limited)
 {
     ngx_auth_httpsig_cache_node_t *cn, *victim;
     size_t size;
@@ -211,6 +212,10 @@ ngx_auth_httpsig_cache_alloc_node(ngx_auth_httpsig_cache_ctx_t *ctx,
 
         if (victim != NULL) {
             ngx_rbtree_delete(&ctx->sh->rbtree, &victim->node);
+
+            if (victim->limited) {
+                ctx->sh->limited_nodes--;
+            }
 
             if (victim->jwks.data != NULL) {
                 ngx_slab_free_locked(ctx->shpool, victim->jwks.data);
@@ -233,6 +238,11 @@ ngx_auth_httpsig_cache_alloc_node(ngx_auth_httpsig_cache_ctx_t *ctx,
     ngx_memcpy(cn->host.data, host->data, host->len);
 
     cn->node.key = hash;
+
+    if (limited) {
+        cn->limited = 1;
+        ctx->sh->limited_nodes++;
+    }
 
     ngx_rbtree_insert(&ctx->sh->rbtree, &cn->node);
 
@@ -267,6 +277,17 @@ ngx_int_t
 ngx_auth_httpsig_cache_lookup(ngx_auth_httpsig_cache_ctx_t *ctx,
     ngx_pool_t *pool, const ngx_str_t *host, time_t now, ngx_str_t *jwks,
     ngx_auth_httpsig_cache_status_t *status, ngx_uint_t *generation)
+{
+    return ngx_auth_httpsig_cache_lookup_limited(ctx, pool, host, now, jwks,
+                                                 status, generation, 0);
+}
+
+
+ngx_int_t
+ngx_auth_httpsig_cache_lookup_limited(ngx_auth_httpsig_cache_ctx_t *ctx,
+    ngx_pool_t *pool, const ngx_str_t *host, time_t now, ngx_str_t *jwks,
+    ngx_auth_httpsig_cache_status_t *status, ngx_uint_t *generation,
+    ngx_uint_t max_limited)
 {
     uint32_t hash;
     ngx_auth_httpsig_cache_node_t *cn;
@@ -338,7 +359,20 @@ ngx_auth_httpsig_cache_lookup(ngx_auth_httpsig_cache_ctx_t *ctx,
     }
 
     if (cn == NULL) {
-        cn = ngx_auth_httpsig_cache_alloc_node(ctx, host, hash, now);
+        if (max_limited > 0 && ctx->sh->limited_nodes >= max_limited) {
+            ngx_shmtx_unlock(&ctx->shpool->mutex);
+
+            ngx_log_error(NGX_LOG_WARN, pool->log, 0,
+                          "auth_httpsig: path-scoped key cache entries are "
+                          "at the limit, failing open without fetching "
+                          "\"%V\"", host);
+
+            *status = NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE;
+            return NGX_OK;
+        }
+
+        cn = ngx_auth_httpsig_cache_alloc_node(ctx, host, hash, now,
+                                               max_limited > 0);
 
         if (cn == NULL) {
             ngx_shmtx_unlock(&ctx->shpool->mutex);
@@ -430,7 +464,8 @@ ngx_auth_httpsig_cache_store(ngx_auth_httpsig_cache_ctx_t *ctx,
     cn = ngx_auth_httpsig_cache_find(ctx, hash, host);
 
     if (cn == NULL) {
-        cn = ngx_auth_httpsig_cache_alloc_node(ctx, host, hash, ngx_time());
+        cn = ngx_auth_httpsig_cache_alloc_node(ctx, host, hash, ngx_time(),
+                                               0);
 
         if (cn == NULL) {
             ngx_shmtx_unlock(&ctx->shpool->mutex);
