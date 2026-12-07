@@ -19,8 +19,11 @@ static void ngx_auth_httpsig_cache_rbtree_insert_value(
     ngx_rbtree_node_t *sentinel);
 static ngx_auth_httpsig_cache_node_t *ngx_auth_httpsig_cache_find(
     ngx_auth_httpsig_cache_ctx_t *ctx, uint32_t hash, const ngx_str_t *host);
+static ngx_flag_t ngx_auth_httpsig_cache_evict_expired(
+    ngx_auth_httpsig_cache_ctx_t *ctx, time_t now, ngx_flag_t limited_only);
 static ngx_auth_httpsig_cache_node_t *ngx_auth_httpsig_cache_find_victim(
-    ngx_rbtree_node_t *node, ngx_rbtree_node_t *sentinel, time_t now);
+    ngx_rbtree_node_t *node, ngx_rbtree_node_t *sentinel, time_t now,
+    ngx_flag_t limited_only);
 static ngx_auth_httpsig_cache_node_t *ngx_auth_httpsig_cache_alloc_node(
     ngx_auth_httpsig_cache_ctx_t *ctx, const ngx_str_t *host, uint32_t hash,
     time_t now, ngx_flag_t limited);
@@ -167,7 +170,7 @@ ngx_auth_httpsig_cache_find(ngx_auth_httpsig_cache_ctx_t *ctx, uint32_t hash,
  * recursive walk is fine. */
 static ngx_auth_httpsig_cache_node_t *
 ngx_auth_httpsig_cache_find_victim(ngx_rbtree_node_t *node,
-    ngx_rbtree_node_t *sentinel, time_t now)
+    ngx_rbtree_node_t *sentinel, time_t now, ngx_flag_t limited_only)
 {
     ngx_auth_httpsig_cache_node_t *cn, *victim;
 
@@ -175,18 +178,54 @@ ngx_auth_httpsig_cache_find_victim(ngx_rbtree_node_t *node,
         return NULL;
     }
 
-    victim = ngx_auth_httpsig_cache_find_victim(node->left, sentinel, now);
+    victim = ngx_auth_httpsig_cache_find_victim(node->left, sentinel, now,
+                                                limited_only);
     if (victim != NULL) {
         return victim;
     }
 
     cn = (ngx_auth_httpsig_cache_node_t *) node;
 
-    if (!cn->fetching && cn->expires_at <= now) {
+    if (!cn->fetching && cn->expires_at <= now
+        && (!limited_only || cn->limited))
+    {
         return cn;
     }
 
-    return ngx_auth_httpsig_cache_find_victim(node->right, sentinel, now);
+    return ngx_auth_httpsig_cache_find_victim(node->right, sentinel, now,
+                                              limited_only);
+}
+
+
+/* Removes one expired, non-fetching node and frees its memory. With
+ * `limited_only`, only path-scoped nodes qualify. Returns whether a node
+ * was evicted. */
+static ngx_flag_t
+ngx_auth_httpsig_cache_evict_expired(ngx_auth_httpsig_cache_ctx_t *ctx,
+    time_t now, ngx_flag_t limited_only)
+{
+    ngx_auth_httpsig_cache_node_t *victim;
+
+    victim = ngx_auth_httpsig_cache_find_victim(ctx->sh->rbtree.root,
+                                                ctx->sh->rbtree.sentinel,
+                                                now, limited_only);
+    if (victim == NULL) {
+        return 0;
+    }
+
+    ngx_rbtree_delete(&ctx->sh->rbtree, &victim->node);
+
+    if (victim->limited) {
+        ctx->sh->limited_nodes--;
+    }
+
+    if (victim->jwks.data != NULL) {
+        ngx_slab_free_locked(ctx->shpool, victim->jwks.data);
+    }
+
+    ngx_slab_free_locked(ctx->shpool, victim);
+
+    return 1;
 }
 
 
@@ -198,33 +237,15 @@ static ngx_auth_httpsig_cache_node_t *
 ngx_auth_httpsig_cache_alloc_node(ngx_auth_httpsig_cache_ctx_t *ctx,
     const ngx_str_t *host, uint32_t hash, time_t now, ngx_flag_t limited)
 {
-    ngx_auth_httpsig_cache_node_t *cn, *victim;
+    ngx_auth_httpsig_cache_node_t *cn;
     size_t size;
 
     size = sizeof(ngx_auth_httpsig_cache_node_t) + host->len;
 
     cn = ngx_slab_alloc_locked(ctx->shpool, size);
 
-    if (cn == NULL) {
-        victim = ngx_auth_httpsig_cache_find_victim(ctx->sh->rbtree.root,
-                                                    ctx->sh->rbtree.sentinel,
-                                                    now);
-
-        if (victim != NULL) {
-            ngx_rbtree_delete(&ctx->sh->rbtree, &victim->node);
-
-            if (victim->limited) {
-                ctx->sh->limited_nodes--;
-            }
-
-            if (victim->jwks.data != NULL) {
-                ngx_slab_free_locked(ctx->shpool, victim->jwks.data);
-            }
-
-            ngx_slab_free_locked(ctx->shpool, victim);
-
-            cn = ngx_slab_alloc_locked(ctx->shpool, size);
-        }
+    if (cn == NULL && ngx_auth_httpsig_cache_evict_expired(ctx, now, 0)) {
+        cn = ngx_slab_alloc_locked(ctx->shpool, size);
     }
 
     if (cn == NULL) {
@@ -359,7 +380,12 @@ ngx_auth_httpsig_cache_lookup_limited(ngx_auth_httpsig_cache_ctx_t *ctx,
     }
 
     if (cn == NULL) {
-        if (max_limited > 0 && ctx->sh->limited_nodes >= max_limited) {
+        /* Expired path-scoped nodes would otherwise count against the
+         * limit until slab pressure evicts them, letting unsigned
+         * requests exhaust it with throwaway URLs. */
+        if (max_limited > 0 && ctx->sh->limited_nodes >= max_limited
+            && !ngx_auth_httpsig_cache_evict_expired(ctx, now, 1))
+        {
             ngx_shmtx_unlock(&ctx->shpool->mutex);
 
             ngx_log_error(NGX_LOG_WARN, pool->log, 0,
