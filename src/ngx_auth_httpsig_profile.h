@@ -103,6 +103,9 @@ typedef struct {
     time_t                            expires_max;
     time_t                            max_skew;
     time_t                            now;
+    ngx_flag_t                        agent_legacy_type; /* accept
+                                                          * "type=directory"
+                                                          * members */
 } ngx_auth_httpsig_profile_ctx_t;
 
 
@@ -202,12 +205,15 @@ ngx_int_t ngx_auth_httpsig_profile_select_label(ngx_pool_t *pool,
  * then raw bytes. `label` (may be NULL / empty) is the Signature-Input
  * label the caller is about to verify against; a Dictionary entry
  * keyed the same is preferred over the first usable entry, across all
- * lines. Exposed so $httpsig_agent can be derived from an
+ * lines. A member carrying parameters is ignored; `legacy_type` also
+ * accepts a member whose only parameter is `type=directory`.
+ * Exposed so $httpsig_agent can be derived from an
  * as-yet-unverified Signature-Agent value, before signature
  * verification has run.
  */
 void ngx_auth_httpsig_profile_agent_host(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *out);
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out);
 
 /*
  * Extracts the lowercased authority (host, plus ":<port>" if present)
@@ -219,7 +225,8 @@ void ngx_auth_httpsig_profile_agent_host(ngx_pool_t *pool,
  * hostname.
  */
 void ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *out);
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out);
 
 
 #endif /* NGX_AUTH_HTTPSIG_PROFILE_H */

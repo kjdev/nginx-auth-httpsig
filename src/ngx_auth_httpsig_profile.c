@@ -73,13 +73,15 @@ static ngx_int_t ngx_auth_httpsig_profile_collect(ngx_pool_t *pool,
     ngx_array_t **out);
 static ngx_int_t ngx_auth_httpsig_profile_join_lines(ngx_pool_t *pool,
     const ngx_array_t *raws, ngx_str_t *out);
-static ngx_flag_t ngx_auth_httpsig_profile_agent_type_ok(
-    const ngx_array_t *params);
+static ngx_flag_t ngx_auth_httpsig_profile_agent_params_ok(
+    const ngx_array_t *params, ngx_flag_t legacy_type);
 static void ngx_auth_httpsig_profile_agent_entry(
     const ngx_auth_httpsig_sfv_dictionary_t *dict, const ngx_str_t *label,
-    const ngx_str_t **match, const ngx_str_t **fallback);
+    ngx_flag_t legacy_type, const ngx_str_t **match,
+    const ngx_str_t **fallback);
 static ngx_int_t ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *url);
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *url);
 static ngx_int_t ngx_auth_httpsig_profile_agent_bounds(const ngx_str_t *url,
     u_char **host_start, u_char **host_end, u_char **authority_end);
 static void ngx_auth_httpsig_profile_agent_copy(ngx_pool_t *pool,
@@ -348,6 +350,7 @@ ngx_auth_httpsig_profile_verify(ngx_pool_t *pool,
     /* Step 15: only on success, extract the Signature-Agent host. */
     if (agent_present) {
         ngx_auth_httpsig_profile_agent_host(pool, agent_raws, &sig->label,
+                                            pctx->agent_legacy_type,
                                             &sig->agent_host);
     }
 
@@ -697,23 +700,32 @@ ngx_auth_httpsig_profile_covered_components(const ngx_array_t *items)
 
 
 /*
- * A dictionary member is a usable Signature-Agent entry only when its
- * `type` is absent (default "directory") or the Token "directory";
- * the draft requires verifiers to ignore members whose type they
- * don't support, rather than rejecting the whole field.
+ * A dictionary member is a usable Signature-Agent entry only when it
+ * carries no parameters: the draft forbids parameters on members and
+ * requires verifiers to ignore a member that has any, rather than
+ * rejecting the whole field. With `legacy_type` set, a member whose only
+ * parameter is the Token `type=directory` is accepted too, for senders
+ * still following the earlier revision where it was the default.
  */
 static ngx_flag_t
-ngx_auth_httpsig_profile_agent_type_ok(const ngx_array_t *params)
+ngx_auth_httpsig_profile_agent_params_ok(const ngx_array_t *params,
+    ngx_flag_t legacy_type)
 {
     static const ngx_str_t directory = ngx_string("directory");
     const ngx_auth_httpsig_sfv_bare_t *type;
 
-    type = ngx_auth_httpsig_sfv_param_get(params, "type");
-    if (type == NULL) {
+    if (params == NULL || params->nelts == 0) {
         return 1;
     }
 
-    return type->type == NGX_AUTH_HTTPSIG_SFV_TOKEN
+    if (!legacy_type || params->nelts != 1) {
+        return 0;
+    }
+
+    type = ngx_auth_httpsig_sfv_param_get(params, "type");
+
+    return type != NULL
+           && type->type == NGX_AUTH_HTTPSIG_SFV_TOKEN
            && ngx_auth_httpsig_str_eq(&type->value, &directory);
 }
 
@@ -730,7 +742,8 @@ ngx_auth_httpsig_profile_agent_type_ok(const ngx_array_t *params)
 static void
 ngx_auth_httpsig_profile_agent_entry(
     const ngx_auth_httpsig_sfv_dictionary_t *dict, const ngx_str_t *label,
-    const ngx_str_t **match, const ngx_str_t **fallback)
+    ngx_flag_t legacy_type, const ngx_str_t **match,
+    const ngx_str_t **fallback)
 {
     ngx_auth_httpsig_sfv_dict_entry_t *entry;
     ngx_uint_t i;
@@ -740,8 +753,8 @@ ngx_auth_httpsig_profile_agent_entry(
     for (i = 0; i < dict->entries->nelts; i++) {
         if (entry[i].value.type != NGX_AUTH_HTTPSIG_SFV_MEMBER_ITEM
             || entry[i].value.item.bare.type != NGX_AUTH_HTTPSIG_SFV_STRING
-            || !ngx_auth_httpsig_profile_agent_type_ok(
-                entry[i].value.item.params))
+            || !ngx_auth_httpsig_profile_agent_params_ok(
+                entry[i].value.item.params, legacy_type))
         {
             continue;
         }
@@ -765,7 +778,7 @@ ngx_auth_httpsig_profile_agent_entry(
  * revisions still seen in real crawler traffic. Resolves `raws` (its
  * header lines, in receipt order, unjoined) to the
  * https URL it carries, trying each line as: a Dictionary (label
- * match preferred, else first type-ok entry, across all lines), then
+ * match preferred, else first param-ok entry, across all lines), then
  * an sf-string Item, then the raw field bytes unchanged. A line that
  * parses as a well-formed Dictionary is never re-interpreted as a
  * lower form, even if it has no usable entry.
@@ -781,7 +794,8 @@ ngx_auth_httpsig_profile_agent_entry(
  */
 static ngx_int_t
 ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *url)
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *url)
 {
     ngx_str_t *line;
     ngx_auth_httpsig_sfv_dictionary_t *dict;
@@ -802,8 +816,8 @@ ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
         if (ngx_auth_httpsig_sfv_parse_dictionary(pool, &line[i], &dict, NULL)
             == NGX_OK)
         {
-            ngx_auth_httpsig_profile_agent_entry(dict, label, &match,
-                                                 &fallback);
+            ngx_auth_httpsig_profile_agent_entry(dict, label, legacy_type,
+                                                 &match, &fallback);
 
             if (match != NULL) {
                 break;
@@ -971,7 +985,8 @@ ngx_auth_httpsig_profile_agent_copy(ngx_pool_t *pool, u_char *start,
 
 void
 ngx_auth_httpsig_profile_agent_host(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *out)
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out)
 {
     ngx_str_t url;
     u_char *host_start, *host_end, *authority_end;
@@ -980,7 +995,8 @@ ngx_auth_httpsig_profile_agent_host(ngx_pool_t *pool,
     out->data = NULL;
 
     if (raws == NULL
-        || ngx_auth_httpsig_profile_agent_url(pool, raws, label, &url)
+        || ngx_auth_httpsig_profile_agent_url(pool, raws, label, legacy_type,
+                                              &url)
         != NGX_OK
         || ngx_auth_httpsig_profile_agent_bounds(&url, &host_start,
                                                  &host_end, &authority_end)
@@ -995,7 +1011,8 @@ ngx_auth_httpsig_profile_agent_host(ngx_pool_t *pool,
 
 void
 ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
-    const ngx_array_t *raws, const ngx_str_t *label, ngx_str_t *out)
+    const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
+    ngx_str_t *out)
 {
     ngx_str_t url;
     u_char *host_start, *host_end, *authority_end;
@@ -1004,7 +1021,8 @@ ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
     out->data = NULL;
 
     if (raws == NULL
-        || ngx_auth_httpsig_profile_agent_url(pool, raws, label, &url)
+        || ngx_auth_httpsig_profile_agent_url(pool, raws, label, legacy_type,
+                                              &url)
         != NGX_OK
         || ngx_auth_httpsig_profile_agent_bounds(&url, &host_start,
                                                  &host_end, &authority_end)

@@ -68,6 +68,7 @@ typedef struct {
                                                            * defaults to
                                                            * "scheme" */
     ngx_flag_t  keyid_fallback_allow;
+    ngx_flag_t  agent_legacy_type;
     ngx_flag_t  require;
     ngx_flag_t  nonce_required;                          /* reject a verified
                                                           * signature that has
@@ -377,6 +378,14 @@ static ngx_command_t ngx_http_auth_httpsig_commands[] = {
       offsetof(ngx_http_auth_httpsig_loc_conf_t, keyid_fallback_allow),
       NULL },
 
+    { ngx_string("auth_httpsig_agent_legacy_type"),
+      NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
+      NGX_CONF_FLAG,
+      ngx_conf_set_flag_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_auth_httpsig_loc_conf_t, agent_legacy_type),
+      NULL },
+
     { ngx_string("auth_httpsig_key_directory_request"),
       NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
       NGX_CONF_TAKE1,
@@ -659,6 +668,7 @@ ngx_http_auth_httpsig_create_loc_conf(ngx_conf_t *cf)
     conf->mode = NGX_CONF_UNSET_UINT;
     conf->scheme_index = NGX_CONF_UNSET;
     conf->keyid_fallback_allow = NGX_CONF_UNSET;
+    conf->agent_legacy_type = NGX_CONF_UNSET;
     conf->require = NGX_CONF_UNSET;
     conf->nonce_store = NGX_CONF_UNSET_UINT;
     conf->nonce_required = NGX_CONF_UNSET;
@@ -697,6 +707,9 @@ ngx_http_auth_httpsig_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     ngx_conf_merge_value(conf->keyid_fallback_allow,
                          prev->keyid_fallback_allow, 0);
+
+    ngx_conf_merge_value(conf->agent_legacy_type,
+                         prev->agent_legacy_type, 0);
 
     ngx_conf_merge_value(conf->require, prev->require, 0);
 
@@ -2107,6 +2120,7 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
     }
 
     ngx_auth_httpsig_profile_agent_authority(r->pool, sig_agent, &label,
+                                             lcf->agent_legacy_type,
                                              &agent_host);
 
     if (agent_host.len == 0
@@ -2842,6 +2856,7 @@ ngx_http_auth_httpsig_evaluate(ngx_http_request_t *r,
      * this fallback there. Left NULL unless the directive is on. */
     pctx.kid_fallback_keys = lcf->keyid_fallback_allow ? dynamic_keys : NULL;
 
+    pctx.agent_legacy_type = lcf->agent_legacy_type;
     pctx.expires_max = lcf->profile.expires_max;
     pctx.max_skew = lcf->profile.max_skew;
 
