@@ -69,6 +69,8 @@ typedef struct {
                                                            * "scheme" */
     ngx_flag_t  keyid_fallback_allow;
     ngx_flag_t  agent_legacy_type;
+    ngx_flag_t  accept_signature;                        /* send Accept-Signature
+                                                          * with a 403 */
     ngx_flag_t  require;
     ngx_flag_t  nonce_required;                          /* reject a verified
                                                           * signature that has
@@ -234,6 +236,7 @@ static ngx_int_t ngx_http_auth_httpsig_variable_error(
 
 static ngx_int_t ngx_http_auth_httpsig_access_handler(
     ngx_http_request_t *r);
+static void ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r);
 static ngx_uint_t ngx_http_auth_httpsig_deny_code(ngx_http_request_t *r,
     ngx_uint_t code);
 static ngx_int_t ngx_http_auth_httpsig_directory_handler(
@@ -392,6 +395,14 @@ static ngx_command_t ngx_http_auth_httpsig_commands[] = {
       ngx_conf_set_flag_slot,
       NGX_HTTP_LOC_CONF_OFFSET,
       offsetof(ngx_http_auth_httpsig_loc_conf_t, agent_legacy_type),
+      NULL },
+
+    { ngx_string("auth_httpsig_accept_signature"),
+      NGX_HTTP_MAIN_CONF | NGX_HTTP_SRV_CONF | NGX_HTTP_LOC_CONF |
+      NGX_CONF_FLAG,
+      ngx_conf_set_flag_slot,
+      NGX_HTTP_LOC_CONF_OFFSET,
+      offsetof(ngx_http_auth_httpsig_loc_conf_t, accept_signature),
       NULL },
 
     { ngx_string("auth_httpsig_key_directory_request"),
@@ -685,6 +696,7 @@ ngx_http_auth_httpsig_create_loc_conf(ngx_conf_t *cf)
     conf->scheme_index = NGX_CONF_UNSET;
     conf->keyid_fallback_allow = NGX_CONF_UNSET;
     conf->agent_legacy_type = NGX_CONF_UNSET;
+    conf->accept_signature = NGX_CONF_UNSET;
     conf->require = NGX_CONF_UNSET;
     conf->nonce_store = NGX_CONF_UNSET_UINT;
     conf->nonce_required = NGX_CONF_UNSET;
@@ -726,6 +738,9 @@ ngx_http_auth_httpsig_merge_loc_conf(ngx_conf_t *cf, void *parent, void *child)
 
     ngx_conf_merge_value(conf->agent_legacy_type,
                          prev->agent_legacy_type, 0);
+
+    ngx_conf_merge_value(conf->accept_signature,
+                         prev->accept_signature, 1);
 
     ngx_conf_merge_value(conf->require, prev->require, 0);
 
@@ -2935,6 +2950,58 @@ ngx_http_auth_httpsig_evaluate(ngx_http_request_t *r,
 
 
 /*
+ * Advertises the signature the profile accepts so a client that sent
+ * none (or an unusable one) can retry. Failing to add the header only
+ * loses that hint, so allocation failure is not reported.
+ */
+static void
+ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r)
+{
+    ngx_http_auth_httpsig_loc_conf_t *lcf;
+    ngx_table_elt_t *h;
+    const ngx_str_t *tag;
+    u_char *p;
+    size_t len;
+
+    lcf = ngx_http_get_module_loc_conf(r, ngx_http_auth_httpsig_module);
+
+    if (!lcf->accept_signature || lcf->profile.def == NULL) {
+        return;
+    }
+
+    tag = &lcf->profile.def->tag;
+
+    len = sizeof("sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
+                 ";created;expires;keyid;nonce;tag=\"\"") + tag->len;
+
+    p = ngx_pnalloc(r->pool, len);
+    h = ngx_list_push(&r->headers_out.headers);
+    if (p == NULL || h == NULL) {
+        return;
+    }
+
+    h->hash = 1;
+    ngx_str_set(&h->key, "Accept-Signature");
+    h->value.data = p;
+
+    p = ngx_cpymem(p, "sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
+                   ";created;expires;keyid",
+                   sizeof("sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
+                          ";created;expires;keyid") - 1);
+
+    if (lcf->nonce_required) {
+        p = ngx_cpymem(p, ";nonce", sizeof(";nonce") - 1);
+    }
+
+    p = ngx_cpymem(p, ";tag=\"", sizeof(";tag=\"") - 1);
+    p = ngx_cpymem(p, tag->data, tag->len);
+    *p++ = '"';
+
+    h->value.len = p - h->value.data;
+}
+
+
+/*
  * Clamp: with "satisfy any", ngx_http_core_access_phase()
  * only feeds 403/401 back into its OR aggregation -- any other code
  * finalizes the request immediately, bypassing "satisfy" entirely.
@@ -2956,7 +3023,11 @@ ngx_http_auth_httpsig_deny_code(ngx_http_request_t *r, ngx_uint_t code)
         && code != NGX_HTTP_FORBIDDEN
         && code != NGX_HTTP_UNAUTHORIZED)
     {
-        return NGX_HTTP_FORBIDDEN;
+        code = NGX_HTTP_FORBIDDEN;
+    }
+
+    if (code == NGX_HTTP_FORBIDDEN) {
+        ngx_http_auth_httpsig_add_accept_signature(r);
     }
 
     return code;
