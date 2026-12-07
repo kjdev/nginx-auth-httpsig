@@ -496,7 +496,7 @@ TEST(profile_agent_authority_keeps_port){
 
     raws = lines(pool, "\"https://Example.COM:443/agents/1\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, &authority);
+    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, 0, &authority);
 
     ASSERT_STR_EQ(authority, "example.com:443");
 
@@ -510,7 +510,7 @@ TEST(profile_agent_authority_omits_absent_port){
 
     raws = lines(pool, "\"https://Example.COM/agents/1\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, &authority);
+    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, 0, &authority);
 
     ASSERT_STR_EQ(authority, "example.com");
 
@@ -524,7 +524,7 @@ TEST(profile_agent_authority_keeps_bracketed_ipv6_port){
 
     raws = lines(pool, "\"https://[2001:DB8::1]:8443/agents/1\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, &authority);
+    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, 0, &authority);
 
     ASSERT_STR_EQ(authority, "[2001:db8::1]:8443");
 
@@ -538,7 +538,7 @@ TEST(profile_agent_authority_rejects_non_https){
 
     raws = lines(pool, "\"http://example.com\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, &authority);
+    ngx_auth_httpsig_profile_agent_authority(pool, raws, NULL, 0, &authority);
 
     ASSERT_EQ_INT(0, authority.len);
 
@@ -552,7 +552,7 @@ TEST(profile_agent_host_dictionary_single_entry){
 
     raws = lines(pool, "g=\"https://agent.bot.goog\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
 
     ASSERT_STR_EQ(host, "agent.bot.goog");
 
@@ -568,7 +568,7 @@ TEST(profile_agent_host_dictionary_label_priority){
                  NULL);
     label = str("g");
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
 
     ASSERT_STR_EQ(host, "g.example");
 
@@ -583,7 +583,7 @@ TEST(profile_agent_host_dictionary_no_label_falls_back_to_first){
     raws = lines(pool, "a=\"https://a.example\", g=\"https://g.example\"",
                  NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
 
     ASSERT_STR_EQ(host, "a.example");
 
@@ -591,15 +591,66 @@ TEST(profile_agent_host_dictionary_no_label_falls_back_to_first){
 }
 
 
-TEST(profile_agent_host_dictionary_type_directory_matches){
+TEST(profile_agent_host_dictionary_type_directory_ignored_by_default){
+    ngx_array_t *raws;
+    ngx_str_t host;
+
+    raws = lines(pool,
+                 "g=\"https://g.example\";type=directory, "
+                 "h=\"https://h.example\"",
+                 NULL);
+
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
+
+    ASSERT_STR_EQ(host, "h.example");
+
+    return 0;
+}
+
+
+TEST(profile_agent_host_dictionary_type_directory_matches_legacy){
     ngx_array_t *raws;
     ngx_str_t host;
 
     raws = lines(pool, "g=\"https://g.example\";type=directory", NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 1, &host);
 
     ASSERT_STR_EQ(host, "g.example");
+
+    return 0;
+}
+
+
+TEST(profile_agent_host_dictionary_unrelated_param_ignored_even_legacy){
+    ngx_array_t *raws;
+    ngx_str_t host;
+
+    raws = lines(pool, "g=\"https://g.example\";foo=1", NULL);
+
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 1, &host);
+
+    ASSERT_EQ_INT(0, host.len);
+
+    raws = lines(pool, "g=\"https://g.example\";type=directory;foo=1", NULL);
+
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 1, &host);
+
+    ASSERT_EQ_INT(0, host.len);
+
+    return 0;
+}
+
+
+TEST(profile_agent_host_dictionary_jwks_uri_ignored_even_legacy){
+    ngx_array_t *raws;
+    ngx_str_t host;
+
+    raws = lines(pool, "g=\"https://g.example\";type=jwks_uri", NULL);
+
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 1, &host);
+
+    ASSERT_EQ_INT(0, host.len);
 
     return 0;
 }
@@ -614,7 +665,7 @@ TEST(profile_agent_host_dictionary_type_jwks_uri_is_skipped){
                  "h=\"https://h.example\"",
                  NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
 
     ASSERT_STR_EQ(host, "h.example");
 
@@ -628,7 +679,7 @@ TEST(profile_agent_host_dictionary_only_unsupported_type_is_empty){
 
     raws = lines(pool, "g=\"https://g.example\";type=jwks_uri", NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
 
     ASSERT_EQ_INT(0, host.len);
 
@@ -646,7 +697,7 @@ TEST(profile_agent_host_dictionary_label_match_wrong_type_falls_through){
                  NULL);
     label = str("g");
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
 
     ASSERT_STR_EQ(host, "h.example");
 
@@ -660,7 +711,7 @@ TEST(profile_agent_host_dictionary_type_not_token_is_ignored){
 
     raws = lines(pool, "g=\"https://g.example\";type=\"directory\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 1, &host);
 
     ASSERT_EQ_INT(0, host.len);
 
@@ -683,7 +734,7 @@ TEST(profile_agent_host_dictionary_lines_not_joined){
                  NULL);
     label = str("g");
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
 
     ASSERT_STR_EQ(host, "one.example");
 
@@ -697,7 +748,7 @@ TEST(profile_agent_host_dictionary_inner_list_member_is_skipped){
 
     raws = lines(pool, "g=(\"x\" \"y\"), h=\"https://h.example\"", NULL);
 
-    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, &host);
+    ngx_auth_httpsig_profile_agent_host(pool, raws, NULL, 0, &host);
 
     ASSERT_STR_EQ(host, "h.example");
 
@@ -1248,7 +1299,10 @@ TEST_SUITE(profile){
     RUN(profile_agent_host_dictionary_single_entry);
     RUN(profile_agent_host_dictionary_label_priority);
     RUN(profile_agent_host_dictionary_no_label_falls_back_to_first);
-    RUN(profile_agent_host_dictionary_type_directory_matches);
+    RUN(profile_agent_host_dictionary_type_directory_ignored_by_default);
+    RUN(profile_agent_host_dictionary_type_directory_matches_legacy);
+    RUN(profile_agent_host_dictionary_unrelated_param_ignored_even_legacy);
+    RUN(profile_agent_host_dictionary_jwks_uri_ignored_even_legacy);
     RUN(profile_agent_host_dictionary_type_jwks_uri_is_skipped);
     RUN(profile_agent_host_dictionary_only_unsupported_type_is_empty);
     RUN(profile_agent_host_dictionary_label_match_wrong_type_falls_through);
