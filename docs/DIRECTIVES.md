@@ -327,7 +327,7 @@ single keyword `off`.
 | `host[:port]` | the well-known path only |
 | `host[:port]/prefix` | `/prefix` and everything below it (`/prefix/...`) |
 
-A prefix may not contain control characters, spaces, `%`, `?`, `#`,
+A prefix may not contain control characters, spaces, `%`, `?`, `#`, `;`,
 backslashes, or `.` / `..` segments.
 A path outside every entry of its host is not fetched.
 
@@ -766,7 +766,7 @@ client-facing response.
 | `$httpsig_verified` | a verdict was reached | `1` (success) or `0` (failure); unset for unsigned or out-of-scope requests, for a key-resolution failure (`key_unavailable`, including dynamic-directory fetch failures), and for an internal evaluation error |
 | `$httpsig_keyid` | verification succeeded | the verified `keyid`; normally an RFC 7638 thumbprint, but it may be a raw JWKS `kid` when `auth_httpsig_keyid_fallback_allow` is on |
 | `$httpsig_agent` | verification succeeded and the directory is the well-known one | the host extracted from `Signature-Agent`; unset for a directory at any other path, because such a URL does not name the domain |
-| `$httpsig_agent_url` | verification succeeded and the `Signature-Agent` member names a directory URL | the normalized URL of that member (RFC 3986 syntax- and scheme-based normalization, query and fragment dropped); the identity of the signer, and the key of the cache and the nonce store; it does not by itself prove that the directory was fetched or allow-listed, for example when keys come from a static JWKS |
+| `$httpsig_agent_url` | verification succeeded and the `Signature-Agent` member names a directory URL | the normalized URL of that member (RFC 3986 syntax- and scheme-based normalization, query and fragment dropped); the directory URL the signer claims, and the key of the cache and the nonce store; it does not prove that the directory was fetched or allow-listed, or that the verifying key belongs to that directory, for example when keys come from a static JWKS |
 | `$httpsig_error` | a verdict of failure, or a fail-open decline, was reached | one of the tokens below |
 | `$httpsig_directory_host` | a dynamic key-directory lookup was triggered | the authority (host[:port]) to fetch from — pass to `Host` / `proxy_pass`, never to a client-facing response |
 | `$httpsig_directory_path` | a dynamic key-directory lookup was triggered | the request path to fetch (`/path`); the well-known path when the member is origin-only — pass to `proxy_pass` right after `$httpsig_directory_host` |
