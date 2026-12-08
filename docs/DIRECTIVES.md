@@ -705,7 +705,7 @@ This is the operator's primary control point; see
 
 ### Nonce key, TTL, and size limit
 
-The store key joins the normalized URL of the fetched key directory
+The store key joins the normalized URL of the `Signature-Agent` member
 (`$httpsig_agent_url`), `keyid`, and `nonce` — the URL is included so two
 signers sharing a non-thumbprint `keyid` fallback label cannot collide
 with each other's nonces.
