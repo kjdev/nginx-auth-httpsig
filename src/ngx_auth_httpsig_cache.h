@@ -32,6 +32,10 @@ typedef struct {
     ngx_uint_t         limited_nodes; /* live nodes created under a
                                        * max_limited quota; touched only
                                        * under shpool->mutex */
+    time_t             limit_warned;  /* last "quota exhausted" warning,
+                                       * so it is not logged per request;
+                                       * touched only under
+                                       * shpool->mutex */
 } ngx_auth_httpsig_cache_sh_t;
 
 typedef struct {
@@ -126,7 +130,8 @@ ngx_int_t ngx_auth_httpsig_cache_lookup(ngx_auth_httpsig_cache_ctx_t *ctx,
 /*
  * Same as _lookup(), but a node created by this call is counted against
  * `max_limited` (the number of such nodes the zone may hold at once). At
- * the limit a miss reports NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE without
+ * the limit a miss first reclaims an expired, non-fetching limited node;
+ * if none exists it reports NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE without
  * creating a node, so keys an unauthenticated client can mint cannot
  * crowd out the rest of the zone. Existing nodes are served regardless.
  */

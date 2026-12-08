@@ -13,6 +13,8 @@
  * forever. */
 #define NGX_AUTH_HTTPSIG_CACHE_FETCH_TIMEOUT 30
 
+#define NGX_AUTH_HTTPSIG_CACHE_LIMIT_WARN_INTERVAL 60
+
 
 static void ngx_auth_httpsig_cache_rbtree_insert_value(
     ngx_rbtree_node_t *temp, ngx_rbtree_node_t *node,
@@ -69,6 +71,7 @@ ngx_auth_httpsig_cache_init_zone(ngx_shm_zone_t *shm_zone, void *data)
 
     ctx->sh->generation = 0;
     ctx->sh->limited_nodes = 0;
+    ctx->sh->limit_warned = 0;
 
     len = sizeof(" in auth_httpsig key cache zone \"\"")
           + shm_zone->shm.name.len;
@@ -186,7 +189,11 @@ ngx_auth_httpsig_cache_find_victim(ngx_rbtree_node_t *node,
 
     cn = (ngx_auth_httpsig_cache_node_t *) node;
 
-    if (!cn->fetching && cn->expires_at <= now
+    /* a claim older than the fetch timeout was stranded by a worker that
+     * died mid-fetch, and nothing may revisit its key to release it */
+    if ((!cn->fetching
+         || now - cn->fetching_since >= NGX_AUTH_HTTPSIG_CACHE_FETCH_TIMEOUT)
+        && cn->expires_at <= now
         && (!limited_only || cn->limited))
     {
         return cn;
@@ -311,6 +318,7 @@ ngx_auth_httpsig_cache_lookup_limited(ngx_auth_httpsig_cache_ctx_t *ctx,
     ngx_uint_t max_limited)
 {
     uint32_t hash;
+    ngx_flag_t warn;
     ngx_auth_httpsig_cache_node_t *cn;
 
     if (ctx == NULL || pool == NULL || host == NULL || jwks == NULL
@@ -386,12 +394,22 @@ ngx_auth_httpsig_cache_lookup_limited(ngx_auth_httpsig_cache_ctx_t *ctx,
         if (max_limited > 0 && ctx->sh->limited_nodes >= max_limited
             && !ngx_auth_httpsig_cache_evict_expired(ctx, now, 1))
         {
+            /* unsigned requests can reach this with throwaway URLs, so
+             * the warning is rate-limited instead of logged per request */
+            warn = (now - ctx->sh->limit_warned
+                    >= NGX_AUTH_HTTPSIG_CACHE_LIMIT_WARN_INTERVAL);
+            if (warn) {
+                ctx->sh->limit_warned = now;
+            }
+
             ngx_shmtx_unlock(&ctx->shpool->mutex);
 
-            ngx_log_error(NGX_LOG_WARN, pool->log, 0,
-                          "auth_httpsig: path-scoped key cache entries are "
-                          "at the limit, failing open without fetching "
-                          "\"%V\"", host);
+            if (warn) {
+                ngx_log_error(NGX_LOG_WARN, pool->log, 0,
+                              "auth_httpsig: path-scoped key cache entries "
+                              "are at the limit, failing open without "
+                              "fetching \"%V\"", host);
+            }
 
             *status = NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE;
             return NGX_OK;
