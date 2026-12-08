@@ -67,7 +67,7 @@ ngx_auth_httpsig_profile_select_entry(
 static ngx_int_t ngx_auth_httpsig_profile_extract_params(
     const ngx_array_t *params, ngx_auth_httpsig_signature_t *sig);
 static ngx_uint_t ngx_auth_httpsig_profile_covered_components(
-    const ngx_array_t *items);
+    const ngx_array_t *items, const ngx_str_t *label);
 static ngx_int_t ngx_auth_httpsig_profile_collect(ngx_pool_t *pool,
     const ngx_auth_httpsig_request_t *req, const ngx_str_t *name,
     ngx_array_t **out);
@@ -257,7 +257,7 @@ ngx_auth_httpsig_profile_verify(ngx_pool_t *pool,
     }
 
     sig->covered = ngx_auth_httpsig_profile_covered_components(
-        entry->value.inner_list.items);
+        entry->value.inner_list.items, &entry->key);
 
     /* Steps 7-9: required params, alg, and covered components. */
     if (ngx_auth_httpsig_profile_match(profile, sig, result) != NGX_OK) {
@@ -521,7 +521,7 @@ ngx_auth_httpsig_profile_select_label(ngx_pool_t *pool,
     }
 
     sig.covered = ngx_auth_httpsig_profile_covered_components(
-        entry->value.inner_list.items);
+        entry->value.inner_list.items, &entry->key);
 
     if (ngx_auth_httpsig_profile_match(profile, &sig, &result) != NGX_OK) {
         return NGX_DECLINED;
@@ -679,10 +679,16 @@ ngx_auth_httpsig_profile_extract_params(const ngx_array_t *params,
 
 /* Maps the covered-components Inner List's items to the
  * NGX_AUTH_HTTPSIG_COMP_* bits they set; a component not in the table
- * (an arbitrary HTTP field) contributes no bit. */
+ * (an arbitrary HTTP field) contributes no bit.
+ *
+ * "signature-agent";key="X" covers only member X, and the directory is
+ * resolved from the member named like the signature's `label`, so it
+ * counts as covering Signature-Agent only when X is that label. */
 static ngx_uint_t
-ngx_auth_httpsig_profile_covered_components(const ngx_array_t *items)
+ngx_auth_httpsig_profile_covered_components(const ngx_array_t *items,
+    const ngx_str_t *label)
 {
+    const ngx_auth_httpsig_sfv_bare_t *key;
     ngx_auth_httpsig_sfv_item_t *item;
     const ngx_auth_httpsig_profile_component_t *comp;
     ngx_uint_t i, j, covered;
@@ -702,6 +708,18 @@ ngx_auth_httpsig_profile_covered_components(const ngx_array_t *items)
             comp = &ngx_auth_httpsig_profile_components[j];
 
             if (ngx_auth_httpsig_str_eq(&item[i].bare.value, &comp->name)) {
+                if (comp->bit == NGX_AUTH_HTTPSIG_COMP_SIGNATURE_AGENT) {
+                    key = ngx_auth_httpsig_sfv_param_get(item[i].params,
+                                                         "key");
+
+                    if (key != NULL
+                        && (key->type != NGX_AUTH_HTTPSIG_SFV_STRING
+                            || !ngx_auth_httpsig_str_eq(&key->value, label)))
+                    {
+                        break;
+                    }
+                }
+
                 covered |= comp->bit;
                 break;
             }
