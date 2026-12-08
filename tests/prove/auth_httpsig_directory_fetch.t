@@ -1223,7 +1223,7 @@ verified:1 error:
 
 
 
-=== TEST 24: a labeled entry with an unsupported "type" is skipped in favor of a different key with no "type"
+=== TEST 24: a labeled entry with an unsupported "type" is not replaced by a different key's directory
 --- http_config eval: $::HttpConfig
 --- config eval: $::MainConfig
 --- more_headers eval
@@ -1233,10 +1233,9 @@ main::sign_headers(['sig1="https://127.0.0.1:18460";type=jwks_uri, other="https:
 GET /t
 --- error_code: 200
 --- response_body chomp
-verified:1 error:
+verified: error:agent_not_allowed
 --- grep_error_log eval: qr/(?:18460|18461) GET \/\.well-known\/http-message-signatures-directory\S*/
 --- grep_error_log_out
-18461 GET /.well-known/http-message-signatures-directory
 
 
 

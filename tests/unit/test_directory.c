@@ -432,6 +432,8 @@ TEST(directory_prefix_ok)
     ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
     p = str("/a?b");
     ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
+    p = str("/a;b");
+    ASSERT_EQ_INT(0, ngx_auth_httpsig_directory_prefix_ok(&p));
 
     return 0;
 }

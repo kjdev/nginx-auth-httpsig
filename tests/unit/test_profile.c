@@ -260,6 +260,7 @@ build_ctx(profile_fixture_t *fx)
     pctx.expires_max = pctx.profile->expires_max;
     pctx.max_skew = pctx.profile->max_skew;
     pctx.now = TEST_NOW;
+    pctx.agent_legacy_type = 0;
 
     return pctx;
 }
@@ -689,7 +690,7 @@ TEST(profile_agent_host_dictionary_only_unsupported_type_is_empty){
 }
 
 
-TEST(profile_agent_host_dictionary_label_match_wrong_type_falls_through){
+TEST(profile_agent_host_dictionary_label_match_wrong_type_has_no_fallback){
     ngx_array_t *raws;
     ngx_str_t host, label;
 
@@ -701,7 +702,7 @@ TEST(profile_agent_host_dictionary_label_match_wrong_type_falls_through){
 
     ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
 
-    ASSERT_STR_EQ(host, "h.example");
+    ASSERT_EQ_INT(0, host.len);
 
     return 0;
 }
@@ -1094,12 +1095,13 @@ TEST(profile_agent_target_origin_only_completes_well_known){
     return 0;
 }
 
-TEST(profile_agent_target_root_slash_completes_and_drops_query){
+TEST(profile_agent_target_root_with_query_is_rejected){
     ngx_auth_httpsig_agent_target_t t;
 
-    ASSERT_EQ_INT(NGX_OK, target_of(pool, "\"https://bot.example.com/?a=1\"", &t));
-    ASSERT_STR_EQ(t.path, WK_PATH);
-    ASSERT_EQ_INT(1, t.well_known);
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  target_of(pool, "\"https://bot.example.com/?a=1\"", &t));
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  target_of(pool, "\"https://bot.example.com?a=1\"", &t));
 
     return 0;
 }
@@ -1768,7 +1770,7 @@ TEST_SUITE(profile){
     RUN(profile_agent_host_dictionary_jwks_uri_ignored_even_legacy);
     RUN(profile_agent_host_dictionary_type_jwks_uri_is_skipped);
     RUN(profile_agent_host_dictionary_only_unsupported_type_is_empty);
-    RUN(profile_agent_host_dictionary_label_match_wrong_type_falls_through);
+    RUN(profile_agent_host_dictionary_label_match_wrong_type_has_no_fallback);
     RUN(profile_agent_host_dictionary_type_not_token_is_ignored);
     RUN(profile_agent_host_dictionary_lines_not_joined);
     RUN(profile_agent_host_dictionary_inner_list_member_is_skipped);
@@ -1798,7 +1800,7 @@ TEST_SUITE(profile){
     RUN(profile_agent_identity_uses_selected_entry);
     RUN(profile_agent_identity_empty_when_no_usable_entry);
     RUN(profile_agent_target_origin_only_completes_well_known);
-    RUN(profile_agent_target_root_slash_completes_and_drops_query);
+    RUN(profile_agent_target_root_with_query_is_rejected);
     RUN(profile_agent_target_explicit_well_known_is_well_known);
     RUN(profile_agent_target_custom_path_fetched_as_sent);
     RUN(profile_agent_target_fragment_not_fetched);
