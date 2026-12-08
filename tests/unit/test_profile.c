@@ -722,16 +722,14 @@ TEST(profile_agent_host_dictionary_type_not_token_is_ignored){
 }
 
 
-TEST(profile_agent_host_dictionary_lines_not_joined){
+TEST(profile_agent_host_dictionary_duplicate_label_last_line_wins){
     ngx_array_t *raws;
     ngx_str_t host, label;
 
     /*
-     * Two separate header lines, each its own well-formed dictionary
-     * keyed "g". Joining them with ", " before parsing would collapse
-     * into a single dictionary where the second line's "g" overwrites
-     * the first (SFV duplicate-key semantics); walking lines
-     * separately must instead let the first line's match win.
+     * The signature base joins the lines into one Dictionary where a
+     * repeated key keeps the last value, so the resolver must pick the
+     * same member or a prepended line could swap the agent URL.
      */
     raws = lines(pool, "g=\"https://one.example\"", "g=\"https://two.example\"",
                  NULL);
@@ -739,7 +737,23 @@ TEST(profile_agent_host_dictionary_lines_not_joined){
 
     ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
 
-    ASSERT_STR_EQ(host, "one.example");
+    ASSERT_STR_EQ(host, "two.example");
+
+    return 0;
+}
+
+
+TEST(profile_agent_host_dictionary_duplicate_label_last_unusable_declines){
+    ngx_array_t *raws;
+    ngx_str_t host, label;
+
+    raws = lines(pool, "g=\"https://one.example\"",
+                 "g=\"https://two.example\";x=1", NULL);
+    label = str("g");
+
+    ngx_auth_httpsig_profile_agent_host(pool, raws, &label, 0, &host);
+
+    ASSERT_EQ_INT(0, host.len);
 
     return 0;
 }
@@ -1802,7 +1816,8 @@ TEST_SUITE(profile){
     RUN(profile_agent_host_dictionary_only_unsupported_type_is_empty);
     RUN(profile_agent_host_dictionary_label_match_wrong_type_has_no_fallback);
     RUN(profile_agent_host_dictionary_type_not_token_is_ignored);
-    RUN(profile_agent_host_dictionary_lines_not_joined);
+    RUN(profile_agent_host_dictionary_duplicate_label_last_line_wins);
+    RUN(profile_agent_host_dictionary_duplicate_label_last_unusable_declines);
     RUN(profile_agent_host_dictionary_inner_list_member_is_skipped);
     RUN(agent_url_normalize_lowercases_scheme_and_host);
     RUN(agent_url_normalize_empty_path_becomes_slash);
