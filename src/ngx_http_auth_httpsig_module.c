@@ -3067,7 +3067,12 @@ ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r)
                    sizeof("sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
                           ";created;expires;keyid") - 1);
 
-    if (lcf->nonce_required) {
+    /* nonce_required can be inherited by a child location that turns the
+     * store off; the nonce is not checked there, so it must not be asked
+     * for */
+    if (lcf->nonce_required
+        && lcf->nonce_store != NGX_HTTP_AUTH_HTTPSIG_NONCE_STORE_OFF)
+    {
         p = ngx_cpymem(p, ";nonce", sizeof(";nonce") - 1);
     }
 
