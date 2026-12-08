@@ -763,14 +763,12 @@ ngx_auth_httpsig_profile_agent_params_ok(const ngx_array_t *params,
 
 /*
  * Scans one parsed Signature-Agent dictionary for usable entries
- * (String item, type-filtered) and records at most one match per
- * output: `*match` for the entry keyed like `label`, `*fallback` for
- * the first usable entry regardless of key. Both are set only if
- * still NULL on entry, so a caller folding several header lines keeps
- * whichever line's entry it saw first -- the label match takes
- * priority over the fallback across the whole set of lines.
- * `*ignored` is set when an entry keyed like `label` exists but is
- * unusable, so the caller can refuse the fallback.
+ * (String item, type-filtered). `*match` / `*ignored` describe the
+ * entry keyed like `label` and are overwritten by each line that has
+ * one, so the last line wins -- the same as the combined Dictionary
+ * the signature base is built from. `*fallback` keeps the first
+ * usable entry regardless of key. `*ignored` is set when the label's
+ * entry is unusable, so the caller can refuse the fallback.
  */
 static void
 ngx_auth_httpsig_profile_agent_entry(
@@ -779,33 +777,26 @@ ngx_auth_httpsig_profile_agent_entry(
     const ngx_str_t **fallback, ngx_flag_t *ignored)
 {
     ngx_auth_httpsig_sfv_dict_entry_t *entry;
+    ngx_flag_t usable;
     ngx_uint_t i;
 
     entry = dict->entries->elts;
 
     for (i = 0; i < dict->entries->nelts; i++) {
-        if (entry[i].value.type != NGX_AUTH_HTTPSIG_SFV_MEMBER_ITEM
-            || entry[i].value.item.bare.type != NGX_AUTH_HTTPSIG_SFV_STRING
-            || !ngx_auth_httpsig_profile_agent_params_ok(
-                entry[i].value.item.params, legacy_type))
-        {
-            if (label != NULL && label->len > 0
-                && ngx_auth_httpsig_str_eq(&entry[i].key, label))
-            {
-                *ignored = 1;
-            }
+        usable = entry[i].value.type == NGX_AUTH_HTTPSIG_SFV_MEMBER_ITEM
+                 && entry[i].value.item.bare.type == NGX_AUTH_HTTPSIG_SFV_STRING
+                 && ngx_auth_httpsig_profile_agent_params_ok(
+                        entry[i].value.item.params, legacy_type);
 
-            continue;
-        }
-
-        if (*fallback == NULL) {
-            *fallback = &entry[i].value.item.bare.value;
-        }
-
-        if (*match == NULL && label != NULL && label->len > 0
+        if (label != NULL && label->len > 0
             && ngx_auth_httpsig_str_eq(&entry[i].key, label))
         {
-            *match = &entry[i].value.item.bare.value;
+            *match = usable ? &entry[i].value.item.bare.value : NULL;
+            *ignored = !usable;
+        }
+
+        if (usable && *fallback == NULL) {
+            *fallback = &entry[i].value.item.bare.value;
         }
     }
 }
@@ -859,10 +850,6 @@ ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
         {
             ngx_auth_httpsig_profile_agent_entry(dict, label, legacy_type,
                                                  &match, &fallback, &ignored);
-
-            if (match != NULL) {
-                break;
-            }
 
             continue;
         }
