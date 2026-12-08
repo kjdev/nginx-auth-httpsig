@@ -110,6 +110,41 @@ TEST(cache_lookup_limited_reclaims_expired_nodes_at_cap)
 }
 
 
+TEST(cache_lookup_limited_reclaims_timed_out_claim_at_cap)
+{
+    ngx_auth_httpsig_cache_ctx_t *ctx;
+    ngx_str_t a, b, c, out;
+    ngx_auth_httpsig_cache_status_t status;
+
+    a = str("https://bot.example/p/a");
+    b = str("https://bot.example/p/b");
+    c = str("https://bot.example/p/c");
+
+    ctx = cache_new(pool, 65536, TEST_ZONE_NAME);
+    ASSERT(ctx != NULL);
+
+    /* Both claims are never released, as if their workers died. */
+    ngx_auth_httpsig_cache_lookup_limited(ctx, pool, &a, 1000, &out,
+                                          &status, NULL, 2);
+    ngx_auth_httpsig_cache_lookup_limited(ctx, pool, &b, 1000, &out,
+                                          &status, NULL, 2);
+
+    ASSERT_EQ_INT(NGX_OK,
+        ngx_auth_httpsig_cache_lookup_limited(ctx, pool, &c, 1010, &out,
+            &status, NULL, 2));
+    ASSERT_EQ_INT(NGX_AUTH_HTTPSIG_CACHE_UNAVAILABLE, status);
+
+    ASSERT_EQ_INT(NGX_OK,
+        ngx_auth_httpsig_cache_lookup_limited(ctx, pool, &c,
+            1030, &out,
+            &status, NULL, 2));
+    ASSERT_EQ_INT(NGX_AUTH_HTTPSIG_CACHE_CLAIMED, status);
+
+    cache_free(ctx);
+    return 0;
+}
+
+
 TEST(cache_lookup_limited_caps_new_nodes)
 {
     ngx_auth_httpsig_cache_ctx_t *ctx;
@@ -1154,6 +1189,7 @@ TEST_SUITE(cache)
     RUN(cache_lookup_claims_on_miss);
     RUN(cache_lookup_limited_caps_new_nodes);
     RUN(cache_lookup_limited_reclaims_expired_nodes_at_cap);
+    RUN(cache_lookup_limited_reclaims_timed_out_claim_at_cap);
     RUN(cache_lookup_reports_busy_while_fetching);
     RUN(cache_lookup_busy_serves_stale_jwks);
     RUN(cache_lookup_reclaims_stranded_fetch);

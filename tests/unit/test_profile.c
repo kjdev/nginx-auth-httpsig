@@ -1244,6 +1244,36 @@ TEST(profile_select_label_picks_first_tagged_entry){
 }
 
 
+TEST(profile_select_label_agent_key_must_match_label){
+    const ngx_auth_httpsig_profile_t *profile;
+    ngx_array_t *raws;
+    ngx_str_t label, name;
+
+    name = str("web-bot-auth");
+    profile = ngx_auth_httpsig_profile_get(&name);
+
+    raws = lines(pool,
+                 "sig1=(\"@authority\" \"signature-agent\";key=\"sig1\");"
+                 "created=1;expires=2;keyid=\"k\";tag=\"web-bot-auth\"",
+                 NULL);
+
+    ASSERT_EQ_INT(NGX_OK,
+                  ngx_auth_httpsig_profile_select_label(pool, profile, raws,
+                                                        &label, NULL));
+
+    raws = lines(pool,
+                 "sig1=(\"@authority\" \"signature-agent\";key=\"other\");"
+                 "created=1;expires=2;keyid=\"k\";tag=\"web-bot-auth\"",
+                 NULL);
+
+    ASSERT_EQ_INT(NGX_DECLINED,
+                  ngx_auth_httpsig_profile_select_label(pool, profile, raws,
+                                                        &label, NULL));
+
+    return 0;
+}
+
+
 TEST(profile_select_label_outputs_selected_entrys_keyid){
     ngx_auth_httpsig_profile_t profile;
     ngx_array_t *raws;
@@ -1808,6 +1838,7 @@ TEST_SUITE(profile){
     RUN(profile_agent_target_rejects_overlong);
     RUN(profile_verify_sets_url_but_not_host_for_custom_path);
     RUN(profile_select_label_picks_first_tagged_entry);
+    RUN(profile_select_label_agent_key_must_match_label);
     RUN(profile_select_label_outputs_selected_entrys_keyid);
     RUN(profile_select_label_declines_on_tag_mismatch);
     RUN(profile_select_label_declines_on_malformed_input);
