@@ -462,3 +462,46 @@ GET /t
 --- error_code: 403
 --- response_headers
 Accept-Signature: sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;tag="web-bot-auth"
+
+
+
+=== TEST 14: a 403 advertises nonce when a nonce is required and a store is enabled
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+    auth_httpsig_nonce_store_zone httpsig_nonce:1m;
+--- config
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        auth_httpsig_nonce_store shm;
+        auth_httpsig_nonce_required on;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+--- request
+GET /t
+--- error_code: 403
+--- response_headers
+Accept-Signature: sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;nonce;tag="web-bot-auth"
+
+
+
+=== TEST 15: a 403 does not advertise nonce where the inherited requirement has no store
+--- http_config
+    auth_httpsig_jwks_file $TEST_NGINX_DATA_DIR/ed25519-jwks.json;
+    auth_httpsig_profile   web-bot-auth;
+    auth_httpsig_nonce_store_zone httpsig_nonce:1m;
+    auth_httpsig_nonce_store shm;
+    auth_httpsig_nonce_required on;
+--- config
+    location /t {
+        auth_httpsig_mode observe;
+        auth_httpsig_require on;
+        auth_httpsig_nonce_store off;
+        alias $TEST_NGINX_DATA_DIR/ok.txt;
+    }
+--- request
+GET /t
+--- error_code: 403
+--- response_headers
+Accept-Signature: sig1=("@authority" "signature-agent";key="sig1");created;expires;keyid;tag="web-bot-auth"
