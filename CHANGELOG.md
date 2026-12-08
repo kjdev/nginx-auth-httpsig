@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 - **Breaking:** an `auth_httpsig_agent_allow` entry without a path prefix allows only the well-known path; a directory at another path needs `host/prefix`
 - **Breaking:** a `Signature-Agent` member carrying parameters is ignored by default, as the protocol requires; `type=directory` needs `auth_httpsig_agent_legacy_type on`
 - **Breaking:** the key cache and the nonce store are keyed by the normalized directory URL instead of the host; Redis nonce records written by earlier versions are not matched, and the shared-memory key cache is refetched after an upgrade
+- A signature covering `"signature-agent";key="X"` counts as covering `Signature-Agent` only when `X` is the signature's own label; otherwise it is a profile mismatch and no directory is fetched
 - `$httpsig_agent` is set only for a directory at the well-known path; use `$httpsig_agent_url` for any other path
 
 ### Known limitations
