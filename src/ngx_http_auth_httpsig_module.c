@@ -100,11 +100,11 @@ typedef struct {
                                               * anywhere in the whole
                                               * config */
     ngx_flag_t      access_used;                 /* true if
-                                                 * "auth_httpsig_mode
-                                                 * enforce" or
-                                                 * "auth_httpsig_require"
-                                                 * is set anywhere in the
-                                                 * whole config */
+                                                  * "auth_httpsig_mode
+                                                  * enforce" or
+                                                  * "auth_httpsig_require"
+                                                  * is set anywhere in the
+                                                  * whole config */
     ngx_auth_httpsig_keys_cache_t *local_keys;  /* NULL unless dynamic */
 
     ngx_uint_t                     nonce_store_backend; /* the single backend selected by
@@ -1276,7 +1276,7 @@ ngx_http_auth_httpsig_set_agent_allow(ngx_conf_t *cf,
     }
 
     for (i = 1; i < cf->args->nelts; i++) {
-        ngx_str_t  hostpart, prefix;
+        ngx_str_t hostpart, prefix;
 
         hostpart = value[i];
         ngx_str_null(&prefix);
@@ -2255,7 +2255,8 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
                                               &ctx->directory_generation,
                                               target.well_known
                                               ? 0
-                                              : (ngx_uint_t) lcf->directory.path_max_entries)
+                                              : (ngx_uint_t) lcf->directory.
+                                              path_max_entries)
         != NGX_OK)
     {
         return ngx_http_auth_httpsig_directory_fail_open(ctx,
@@ -2295,7 +2296,8 @@ ngx_http_auth_httpsig_directory_handler(ngx_http_request_t *r)
                 rotation_retry_ttl = lcf->directory.key_rotation_retry_ttl;
 
                 if (ngx_auth_httpsig_cache_claim_rotation_refetch(cache,
-                                                                  &ctx->directory_key,
+                                                                  &ctx->
+                                                                  directory_key,
                                                                   ngx_time(),
                                                                   rotation_retry_ttl)
                     == NGX_OK)
@@ -3064,8 +3066,9 @@ ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r)
 
     p = ngx_cpymem(p, "sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
                    ";created;expires;keyid",
-                   sizeof("sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
-                          ";created;expires;keyid") - 1);
+                   sizeof(
+                       "sig1=(\"@authority\" \"signature-agent\";key=\"sig1\")"
+                       ";created;expires;keyid") - 1);
 
     /* nonce_required can be inherited by a child location that turns the
      * store off; the nonce is not checked there, so it must not be asked

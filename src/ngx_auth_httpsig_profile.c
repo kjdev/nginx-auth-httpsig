@@ -786,7 +786,7 @@ ngx_auth_httpsig_profile_agent_entry(
         usable = entry[i].value.type == NGX_AUTH_HTTPSIG_SFV_MEMBER_ITEM
                  && entry[i].value.item.bare.type == NGX_AUTH_HTTPSIG_SFV_STRING
                  && ngx_auth_httpsig_profile_agent_params_ok(
-                        entry[i].value.item.params, legacy_type);
+            entry[i].value.item.params, legacy_type);
 
         if (label != NULL && label->len > 0
             && ngx_auth_httpsig_str_eq(&entry[i].key, label))
@@ -1070,7 +1070,6 @@ ngx_auth_httpsig_profile_agent_authority(ngx_pool_t *pool,
 }
 
 
-
 static ngx_int_t
 ngx_auth_httpsig_agent_hex_value(u_char c)
 {
@@ -1271,7 +1270,7 @@ ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool, const ngx_str_t *url,
 
     /* "https://" + host + ":65535" + path (never longer than its input) */
     buf = ngx_pnalloc(pool, 8 + (size_t) (host_end - host_start) + 6
-                            + path_len + 1);
+                      + path_len + 1);
     if (buf == NULL) {
         return NGX_ERROR;
     }

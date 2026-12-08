@@ -29,10 +29,10 @@ typedef struct {
                                     * behind it (unlike a per-node
                                     * counter, which restarts at 0 after
                                     * ngx_memzero() in alloc_node()). */
-    ngx_uint_t         limited_nodes; /* live nodes created under a
+    ngx_uint_t  limited_nodes;        /* live nodes created under a
                                        * max_limited quota; touched only
                                        * under shpool->mutex */
-    time_t             limit_warned;  /* last "quota exhausted" warning,
+    time_t      limit_warned;         /* last "quota exhausted" warning,
                                        * so it is not logged per request;
                                        * touched only under
                                        * shpool->mutex */
