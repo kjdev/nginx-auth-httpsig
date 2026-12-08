@@ -78,7 +78,7 @@ static ngx_flag_t ngx_auth_httpsig_profile_agent_params_ok(
 static void ngx_auth_httpsig_profile_agent_entry(
     const ngx_auth_httpsig_sfv_dictionary_t *dict, const ngx_str_t *label,
     ngx_flag_t legacy_type, const ngx_str_t **match,
-    const ngx_str_t **fallback);
+    const ngx_str_t **fallback, ngx_flag_t *ignored);
 static ngx_int_t ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
     const ngx_array_t *raws, const ngx_str_t *label, ngx_flag_t legacy_type,
     ngx_str_t *url);
@@ -751,12 +751,14 @@ ngx_auth_httpsig_profile_agent_params_ok(const ngx_array_t *params,
  * still NULL on entry, so a caller folding several header lines keeps
  * whichever line's entry it saw first -- the label match takes
  * priority over the fallback across the whole set of lines.
+ * `*ignored` is set when an entry keyed like `label` exists but is
+ * unusable, so the caller can refuse the fallback.
  */
 static void
 ngx_auth_httpsig_profile_agent_entry(
     const ngx_auth_httpsig_sfv_dictionary_t *dict, const ngx_str_t *label,
     ngx_flag_t legacy_type, const ngx_str_t **match,
-    const ngx_str_t **fallback)
+    const ngx_str_t **fallback, ngx_flag_t *ignored)
 {
     ngx_auth_httpsig_sfv_dict_entry_t *entry;
     ngx_uint_t i;
@@ -769,6 +771,12 @@ ngx_auth_httpsig_profile_agent_entry(
             || !ngx_auth_httpsig_profile_agent_params_ok(
                 entry[i].value.item.params, legacy_type))
         {
+            if (label != NULL && label->len > 0
+                && ngx_auth_httpsig_str_eq(&entry[i].key, label))
+            {
+                *ignored = 1;
+            }
+
             continue;
         }
 
@@ -814,10 +822,12 @@ ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
     ngx_auth_httpsig_sfv_dictionary_t *dict;
     ngx_auth_httpsig_sfv_item_t *item;
     const ngx_str_t *match, *fallback;
+    ngx_flag_t ignored;
     ngx_uint_t i;
 
     match = NULL;
     fallback = NULL;
+    ignored = 0;
 
     line = raws->elts;
 
@@ -830,7 +840,7 @@ ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
             == NGX_OK)
         {
             ngx_auth_httpsig_profile_agent_entry(dict, label, legacy_type,
-                                                 &match, &fallback);
+                                                 &match, &fallback, &ignored);
 
             if (match != NULL) {
                 break;
@@ -857,6 +867,12 @@ ngx_auth_httpsig_profile_agent_url(ngx_pool_t *pool,
     if (match != NULL) {
         *url = *match;
         return NGX_OK;
+    }
+
+    /* the signer's own member is unusable (e.g. it carries a parameter):
+     * another member's directory must not stand in for it */
+    if (ignored) {
+        return NGX_DECLINED;
     }
 
     if (fallback != NULL) {
@@ -1083,12 +1099,13 @@ ngx_auth_httpsig_agent_unreserved(u_char c)
  * characters are decoded, other escapes get uppercase hex, and
  * dot-segments are removed (5.2.4). Decoding runs first so "%2e%2e" is
  * seen as "..". `out` must hold at least `len` + 1 bytes; the result
- * never outgrows the input. Returns the result length, or
- * (size_t) -1 on a malformed escape.
+ * never outgrows the input. Returns NGX_OK with the result length in
+ * `*out_len`, NGX_DECLINED on a malformed escape, NGX_ERROR on
+ * allocation failure.
  */
-static size_t
+static ngx_int_t
 ngx_auth_httpsig_agent_normalize_path(ngx_pool_t *pool, const u_char *path,
-    size_t len, u_char *out)
+    size_t len, u_char *out, size_t *out_len)
 {
     static const u_char hex[] = "0123456789ABCDEF";
     u_char *dec, *d, *w, *seg;
@@ -1099,7 +1116,7 @@ ngx_auth_httpsig_agent_normalize_path(ngx_pool_t *pool, const u_char *path,
 
     dec = ngx_pnalloc(pool, len + 1);
     if (dec == NULL) {
-        return (size_t) -1;
+        return NGX_ERROR;
     }
 
     d = dec;
@@ -1113,14 +1130,14 @@ ngx_auth_httpsig_agent_normalize_path(ngx_pool_t *pool, const u_char *path,
         }
 
         if (len - i < 3) {
-            return (size_t) -1;
+            return NGX_DECLINED;
         }
 
         hi = ngx_auth_httpsig_agent_hex_value(path[i + 1]);
         lo = ngx_auth_httpsig_agent_hex_value(path[i + 2]);
 
         if (hi < 0 || lo < 0) {
-            return (size_t) -1;
+            return NGX_DECLINED;
         }
 
         c = (u_char) ((hi << 4) | lo);
@@ -1182,7 +1199,9 @@ ngx_auth_httpsig_agent_normalize_path(ngx_pool_t *pool, const u_char *path,
         *w++ = '/';
     }
 
-    return (size_t) (w - out);
+    *out_len = (size_t) (w - out);
+
+    return NGX_OK;
 }
 
 
@@ -1204,6 +1223,7 @@ ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool, const ngx_str_t *url,
     u_char *end, *p, *buf;
     size_t path_len, norm_len;
     ngx_uint_t port;
+    ngx_int_t rc;
 
     if (pool == NULL || url == NULL || out == NULL) {
         return NGX_ERROR;
@@ -1271,10 +1291,10 @@ ngx_auth_httpsig_agent_url_normalize(ngx_pool_t *pool, const ngx_str_t *url,
         }
     }
 
-    norm_len = ngx_auth_httpsig_agent_normalize_path(pool, path_start,
-                                                     path_len, p);
-    if (norm_len == (size_t) -1) {
-        return NGX_DECLINED;
+    rc = ngx_auth_httpsig_agent_normalize_path(pool, path_start, path_len, p,
+                                               &norm_len);
+    if (rc != NGX_OK) {
+        return rc;
     }
 
     p += norm_len;
@@ -1322,7 +1342,7 @@ ngx_auth_httpsig_agent_path_ok(const u_char *path, size_t path_len,
     const u_char *query, size_t query_len)
 {
     const u_char *p, *end, *seg;
-    size_t seg_len;
+    size_t seg_len, i;
 
     if (path_len + query_len > NGX_AUTH_HTTPSIG_AGENT_PATH_MAX) {
         return 0;
@@ -1354,8 +1374,8 @@ ngx_auth_httpsig_agent_path_ok(const u_char *path, size_t path_len,
         }
     }
 
-    for (p = query; p < query + query_len; p++) {
-        if (*p <= ' ' || *p >= 0x7f) {
+    for (i = 0; i < query_len; i++) {
+        if (query[i] <= ' ' || query[i] >= 0x7f) {
             return 0;
         }
     }
@@ -1453,6 +1473,10 @@ ngx_auth_httpsig_profile_agent_target(ngx_pool_t *pool,
     ngx_memcpy(p, well_known_path->data, well_known_path->len);
 
     if (path_len == 0 || (path_len == 1 && authority_end[0] == '/')) {
+        if (query_len > 0) {
+            return NGX_DECLINED;
+        }
+
         target->path = *well_known_path;
 
         rc = ngx_auth_httpsig_agent_url_normalize(pool, &synth, &target->url);

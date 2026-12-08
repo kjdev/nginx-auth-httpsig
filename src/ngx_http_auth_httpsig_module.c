@@ -3049,8 +3049,12 @@ ngx_http_auth_httpsig_add_accept_signature(ngx_http_request_t *r)
                  ";created;expires;keyid;nonce;tag=\"\"") + tag->len;
 
     p = ngx_pnalloc(r->pool, len);
+    if (p == NULL) {
+        return;
+    }
+
     h = ngx_list_push(&r->headers_out.headers);
-    if (p == NULL || h == NULL) {
+    if (h == NULL) {
         return;
     }
 

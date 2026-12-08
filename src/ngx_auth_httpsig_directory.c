@@ -238,7 +238,7 @@ ngx_auth_httpsig_directory_prefix_ok(const ngx_str_t *prefix)
         u_char c = prefix->data[i];
 
         if (c <= ' ' || c >= 0x7f || c == '%' || c == '?' || c == '#'
-            || c == '\\')
+            || c == '\\' || c == ';')
         {
             return 0;
         }
