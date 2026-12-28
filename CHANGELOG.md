@@ -23,6 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 - **Breaking:** the key cache and the nonce store are keyed by the normalized directory URL instead of the host; Redis nonce records written by earlier versions are not matched, and the shared-memory key cache is refetched after an upgrade
 - A signature covering `"signature-agent";key="X"` counts as covering `Signature-Agent` only when `X` is the signature's own label; otherwise it is a profile mismatch and no directory is fetched
 - `$httpsig_agent` is set only for a directory at the well-known path; use `$httpsig_agent_url` for any other path
+- **Breaking:** a JWKS key (static file or fetched directory) is skipped when its `use` is not `sig`, its `key_ops` lacks `verify`, its `alg` is a JWE algorithm name, or its `kid` or `alg` is empty or not a string; a document with no usable key fails to load
+- **Breaking:** a JWKS with a padded or otherwise invalid base64url key value is rejected as a whole
+
+### Dependencies
+
+- Bumped the [nxe-json](https://github.com/kjdev/nxe-json) submodule from 0.5.0 to 0.6.0
+- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.4.0 to 0.7.0
+- Bumped the [nxe-phase](https://github.com/kjdev/nxe-phase) submodule from 0.1.0 to 0.2.0
 
 ### Known limitations
 
