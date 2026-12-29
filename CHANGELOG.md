@@ -29,7 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/), and this pro
 ### Dependencies
 
 - Bumped the [nxe-json](https://github.com/kjdev/nxe-json) submodule from 0.5.0 to 0.6.0
-- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.4.0 to 0.7.0
+- Bumped the [nxe-jwx](https://github.com/kjdev/nxe-jwx) submodule from 0.4.0 to 0.8.0
 - Bumped the [nxe-phase](https://github.com/kjdev/nxe-phase) submodule from 0.1.0 to 0.2.0
 
 ### Known limitations
